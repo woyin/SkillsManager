@@ -1,12 +1,6 @@
 // cmd/rm.go 实现 `sm rm`：删除 Registry 原件（ADR 0017）。默认拒绝在仍有
 // 已知项目/全局引用时删除并列出引用；--force 先清理所有已知 Link Installs 与
 // lock entries 再删除原件。仅删 Installed Skill 请用 `sm uninstall`。
-//
-// Input: fmt, os, path/filepath, github.com/spf13/cobra, github.com/woyin/skills-manager/internal/registry, github.com/woyin/skills-manager/internal/symlink, github.com/woyin/skills-manager/internal/tool
-// Output: var rmCmd, func removeMCP, func removeAll, func removeFromAgents, func removeSkill, func countReferencesTo, func rmScanDirs
-// Pos: 控制层-rm命令实现
-//
-// 本注释在文件修改时自动更新，同时触发 FOLDER_INDEX 和 PROJECT_INDEX 更新
 
 package cmd
 

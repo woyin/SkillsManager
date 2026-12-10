@@ -1,10 +1,4 @@
 // cmd/util.go 存放命令层共享的小工具函数，供多个 cobra 子命令复用。
-//
-// Input: none
-// Output: func truncate
-// Pos: 工具层-命令层共享工具
-//
-// 本注释在文件修改时自动更新，同时触发 FOLDER_INDEX 和 PROJECT_INDEX 更新
 
 package cmd
 

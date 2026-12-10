@@ -13,12 +13,6 @@
 //	/api/profiles  Profile 清单及成员校验状态
 //	/api/skill     单个技能详情（评分、Lint、Origin 与 SKILL.md 内容）
 //	/api/plan      指定项目的 Curation Plan 只读预览
-//
-// Input: embed, encoding/json, net/http, path/filepath, github.com/woyin/skills-manager/internal/aivo, github.com/woyin/skills-manager/internal/db, github.com/woyin/skills-manager/internal/health, github.com/woyin/skills-manager/internal/registry, github.com/woyin/skills-manager/internal/tool
-// Output: type Handler, func NewHandler
-// Pos: API层-Web仪表盘处理器
-//
-// 本注释在文件修改时自动更新，同时触发 FOLDER_INDEX 和 PROJECT_INDEX 更新
 package web
 
 import (

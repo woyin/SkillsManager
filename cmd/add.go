@@ -8,12 +8,6 @@
 //   - 本地单 SKILL.md 文件物化为标准目录；
 //   - 任何 Git 形态都写 Origin（含抽取 Skill），ref kind 解析后记录；
 //   - 本地目录/文件 = Snapshot（source_kind=local-snapshot）。
-//
-// Input: fmt, os, path/filepath, github.com/spf13/cobra, github.com/woyin/skills-manager/internal/lockfile, github.com/woyin/skills-manager/internal/picker, github.com/woyin/skills-manager/internal/registry, github.com/woyin/skills-manager/internal/sourcecache, golang.org/x/term
-// Output: var addCmd, func printSkillLint, func registerFromSource, func chooseSkillsFromGitSource
-// Pos: 控制层-add命令实现（技能注册到本地 Registry）
-//
-// 本注释在文件修改时自动更新，同时触发 FOLDER_INDEX 和 PROJECT_INDEX 更新
 
 package cmd
 

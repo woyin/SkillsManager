@@ -841,7 +841,7 @@ SkillsManager/
 │   └── backups/             ← Configuration backups
 ├── Formula/                 ← Homebrew formula (CI 自动同步版本/校验和)
 ├── install.sh               ← 一键安装脚本(从 latest release 拉取)
-├── docs/                    ← Design specs & plans
+├── docs/                    ← Upgrade notes and benchmark baseline
 ├── .github/workflows/       ← CI/CD (Go tests + 多平台 release + formula 同步)
 ├── go.mod
 └── LICENSE

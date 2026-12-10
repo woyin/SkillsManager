@@ -8,12 +8,6 @@
 //
 // 分层 baseline（ADR 0021）：显式 Profile / .sm.json 优先，Team Catalog
 // 政策次之（tranche 1 预留，未实现），项目环境推断仅作非绑定建议。
-//
-// Input: strings
-// Output: type Action, type Proposal, type Plan, type Baseline
-// Pos: 业务层-策划(Curation)模块
-//
-// 本注释在文件修改时自动更新，同时触发 FOLDER_INDEX 和 PROJECT_INDEX 更新
 package curation
 
 import "strings"

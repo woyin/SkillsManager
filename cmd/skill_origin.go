@@ -3,12 +3,6 @@
 //
 // legacy 读取（含 UpdatedAt）单源在 internal/updater；本文件只保留 cmd 的
 // schema 视图与兼容适配，不重复 JSON 解析。
-//
-// Input: encoding/json, fmt, os, path/filepath, strings, time, github.com/woyin/skills-manager/internal/updater
-// Output: const skillOriginFile, type skillOrigin, func legacySkillOrigin, func writeSkillOrigin, func readSkillOrigin, func replaceSkillDir, func rollbackSkillDir, func skillRelForLint
-// Pos: 数据层-skill来源元数据
-//
-// 本注释在文件修改时自动更新，同时触发 FOLDER_INDEX 和 PROJECT_INDEX 更新
 
 package cmd
 

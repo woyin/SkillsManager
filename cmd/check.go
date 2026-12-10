@@ -1,12 +1,6 @@
 // cmd/check.go 实现 `sm check`：扫描已安装符号链接与项目记录，
 // 报告失效链接、孤立链接、丢失项目；--fix 可自动修复。
 // 扫描规则由 internal/health 提供，CLI 只负责呈现与修复，保证与 Web 同一判据。
-//
-// Input: fmt, os, github.com/spf13/cobra, github.com/woyin/skills-manager/internal/health, github.com/woyin/skills-manager/internal/tool
-// Output: var checkCmd
-// Pos: 控制层-check命令实现（安装完整性检查与自动修复）
-//
-// 本注释在文件修改时自动更新，同时触发 FOLDER_INDEX 和 PROJECT_INDEX 更新
 
 package cmd
 

@@ -1,12 +1,6 @@
 // cmd/list.go 实现 `sm list`：默认显示个人 Registry 清单（ADR 0015）；
 // --installed 列出 Installed Skills，并支持 --global/--project/--agent/--dir
 // 过滤安装位置。--registry 是默认 Registry 视图的弃用别名。
-//
-// Input: encoding/json, fmt, io, os, path/filepath, sort, strings, text/tabwriter, github.com/spf13/cobra, github.com/woyin/skills-manager/internal/lockfile, github.com/woyin/skills-manager/internal/project, github.com/woyin/skills-manager/internal/registry, github.com/woyin/skills-manager/internal/tool
-// Output: var listCmd, func printInstalledSkills, func listInstalledJSON, func resolveListAgents, func listByAgent, func writeRegistryList, func writeRegistryListJSON, func writeMCPRow, func summarizeTransports, func scanSkillDir, type installedScanScope, func newInstalledScanScope, func lockfileProvenance, type registrySkillJSON, type registryMCPJSON
-// Pos: 控制层-list命令实现
-//
-// 本注释在文件修改时自动更新，同时触发 FOLDER_INDEX 和 PROJECT_INDEX 更新
 
 package cmd
 

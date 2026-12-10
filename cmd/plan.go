@@ -8,12 +8,6 @@
 //   - --profile / --skill：为 bootstrap 计划提供显式目标（ADR 0028）。
 //
 // sm status 保持为简洁的健康一页纸；策划动作统一收敛到本命令。
-//
-// Input: encoding/json, fmt, os, github.com/spf13/cobra, github.com/woyin/skills-manager/internal/curation, github.com/woyin/skills-manager/internal/project, github.com/woyin/skills-manager/internal/tool
-// Output: var planCmd, func runPlanCommand, func renderPlanHuman, func renderPlanJSON, func resolvePlanTarget, func applyPlan
-// Pos: 控制层-plan命令实现（策划计划生成/预览/应用）
-//
-// 本注释在文件修改时自动更新，同时触发 FOLDER_INDEX 和 PROJECT_INDEX 更新
 package cmd
 
 import (

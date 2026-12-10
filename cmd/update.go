@@ -1,12 +1,6 @@
 // cmd/update.go 实现 `sm update`：默认刷新整个个人 Registry 中所有可更新原件
 // （ADR 0008/0013/0014）；支持按技能名、--project/--global 安装范围过滤，以及
 // --in-place 就地刷新 Copy Install。按 Source 隔离，任一失败退出码非零。
-//
-// Input: fmt, os, os/exec, path/filepath, runtime, strings, sync, github.com/spf13/cobra, github.com/woyin/skills-manager/internal/registry, github.com/woyin/skills-manager/internal/symlink, github.com/woyin/skills-manager/internal/tool, github.com/woyin/skills-manager/internal/updater
-// Output: var updateCmd, type installedUpdateTargets, type originSkillTarget, type updateSummary, type pullResult, type namedRepo, func updateAllSkills, func updateCollectedTargets, func pullReposConcurrently, func updateGitRepos, func updateInstalledSourcesForScope, func updateInstalledNamedForScope, func discoveryOptions, func toInstalledUpdateTargets
-// Pos: 控制层-update命令实现
-//
-// 本注释在文件修改时自动更新，同时触发 FOLDER_INDEX 和 PROJECT_INDEX 更新
 
 package cmd
 

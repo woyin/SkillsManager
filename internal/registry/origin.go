@@ -17,12 +17,6 @@
 //   - 无 source_kind 且 source 非空 → git；
 //   - 无 ref_kind 且 ref 为空 → default-branch；非空 → pinned（tag/commit
 //     未知，更新路径不前进，保留旧行为）。
-//
-// Input: encoding/json, fmt, os, path/filepath, sort, strings, time
-// Output: const OriginFile, const MetadataSchemaVersion, type SourceKind, type RefKind, type UpdateClass, type SkillOrigin, type OriginRead, type RegistryOriginal, type NameConflictError, type NameNotFoundError, type SkillResolution, func ValidateSkillName, func ValidateDescription, func (Registry) WriteOrigin, func (Registry) ReadOrigin, func (Registry) ResolveUniqueSkill, func (Registry) FindConflicts, func (Registry) ListAllOriginals
-// Pos: 数据层-skill来源元数据与身份解析原语
-//
-// 本注释在文件修改时自动更新，同时触发 FOLDER_INDEX 和 PROJECT_INDEX 更新
 package registry
 
 import (

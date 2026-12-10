@@ -3,12 +3,6 @@
 // 有 SKILLS_SH_TOKEN/VERCEL_OIDC_TOKEN 时走官方 API，否则回退抓取公开网页
 // （抓取逻辑在 browse_fetch.go）。结果在 browse_display.go 里以交互选择器
 // 或表格呈现，选中项可直接转交 `sm add` 安装。
-//
-// Input: fmt, os, strings, github.com/spf13/cobra, golang.org/x/term
-// Output: var browseCmd, func runBrowse, func getSkillsToken
-// Pos: 控制层-browse命令实现（浏览/搜索 skills.sh 在线技能目录）
-//
-// 本注释在文件修改时自动更新，同时触发 FOLDER_INDEX 和 PROJECT_INDEX 更新
 
 package cmd
 

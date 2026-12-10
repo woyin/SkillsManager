@@ -3,12 +3,6 @@
 //   - 裸名称（Registry Install）：按全局唯一名称从 Registry 安装，不联网。
 //   - 带 source（Direct Install）：从来源发现技能，写入 registry 原件，再 symlink/copy 到 agent 技能目录。
 //     默认 Project Scope + Detected Agents；--global 装全局；无 -a 且本机无代理则失败。
-//
-// Input: context, errors, fmt, os, path/filepath, runtime, sort, strings, time, github.com/spf13/cobra, github.com/woyin/skills-manager/internal/installer, github.com/woyin/skills-manager/internal/lockfile, github.com/woyin/skills-manager/internal/picker, github.com/woyin/skills-manager/internal/project, github.com/woyin/skills-manager/internal/registry, github.com/woyin/skills-manager/internal/tool, github.com/woyin/skills-manager/internal/wellknown, golang.org/x/term
-// Output: var installCmd, func installFromRegistry, func installFromSource, func listSkillsFromSource, func installSkillsToAgents, func resolveInstallAgents, func printDiscoveredSkills, func kebabToTitle
-// Pos: 控制层-install命令实现（Direct Install/Registry Install/profile 安装技能到 agent 目录）
-//
-// 本注释在文件修改时自动更新，同时触发 FOLDER_INDEX 和 PROJECT_INDEX 更新
 
 package cmd
 

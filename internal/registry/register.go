@@ -10,12 +10,6 @@
 //   - 本地单 SKILL.md 文件物化为标准目录；
 //   - 任何 Git 形态都写 Origin（含抽取 Skill）；
 //   - 本地目录/文件 = Snapshot（写 source_kind=local-snapshot）。
-//
-// Input: fmt, io, os, path/filepath, time
-// Output: type RegisterRequest, type RegisterOutcome, type RegisteredSkill, type CrossSourceError, func (Registry) Register, const OutcomeCreated, const OutcomeRefreshed, const OutcomeReplaced
-// Pos: 数据层-技能注册原语
-//
-// 本注释在文件修改时自动更新，同时触发 FOLDER_INDEX 和 PROJECT_INDEX 更新
 package registry
 
 import (

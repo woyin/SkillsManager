@@ -3,12 +3,6 @@
 // 目前提供 RunIndexed：一个固定大小的 worker 池，把 0..n-1 的索引分发给
 // 最多 maxWorkers 个 worker 并行处理。它抽取自 cmd/install.go 与
 // cmd/update.go 中两段几乎逐字相同的"channel 分发索引 + WaitGroup"样板。
-//
-// Input: runtime, sync
-// Output: func RunIndexed
-// Pos: 基础层-并发原语
-//
-// 本注释在文件修改时自动更新，同时触发 FOLDER_INDEX 和 PROJECT_INDEX 更新
 package concurrency
 
 import (

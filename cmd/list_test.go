@@ -185,18 +185,30 @@ func setupListGlobals(t *testing.T) {
 // TestListDefaultShowsRegistry verifies that the bare default lists the
 // Registry inventory (ADR 0015), not Installed Skills.
 func TestListDefaultShowsRegistry(t *testing.T) {
-	regDir := filepath.Join(t.TempDir(), "registry")
-	oldRegistry := RegistryDir
-	RegistryDir = regDir
-	t.Cleanup(func() { RegistryDir = oldRegistry })
-	makeRegistrySkill(t, regDir, "global", "reg-skill")
+	isolateCmdGlobals(t)
+	setTestHome(t, t.TempDir())
+	RegistryDir = filepath.Join(t.TempDir(), "registry")
+	makeRegistrySkill(t, RegistryDir, "global", "reg-skill")
 
-	var out bytes.Buffer
-	if err := writeRegistryList(&out, registry.New(regDir), false, false); err != nil {
-		t.Fatalf("writeRegistryList: %v", err)
+	var out, stderr bytes.Buffer
+	rootCmd.SetOut(&out)
+	rootCmd.SetErr(&stderr)
+	rootCmd.SetArgs([]string{"list"})
+	if err := rootCmd.Execute(); err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(out.String(), "reg-skill") {
-		t.Errorf("default list should show Registry inventory, got: %s", out.String())
+	inventory := out.String()
+	if !strings.Contains(inventory, "reg-skill") || stderr.Len() != 0 {
+		t.Fatalf("bare list: stdout=%q stderr=%q", inventory, stderr.String())
+	}
+
+	out.Reset()
+	rootCmd.SetArgs([]string{"list", "--registry"})
+	if err := rootCmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if out.String() != inventory || !strings.Contains(stderr.String(), "--registry is deprecated") {
+		t.Fatalf("registry alias: stdout=%q stderr=%q", out.String(), stderr.String())
 	}
 }
 
@@ -271,7 +283,6 @@ func TestListInstalledShowsEveSubagent(t *testing.T) {
 	// Place a symlink in an Eve subagent skills dir.
 	makeLink(t, filepath.Join(projectDir, "agent", "subagents", "researcher", "skills", "esub"), skill)
 
-	listInstalled = true
 	listAgents = nil
 	listProject = true
 	listGlobal = false

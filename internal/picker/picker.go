@@ -6,12 +6,6 @@
 //   - 回车选中、Esc / Ctrl+C 取消。
 //
 // 当标准输入不是 TTY 时，Pick 返回第一项，PickMultiple 返回全部。
-//
-// Input: fmt, os, strings, golang.org/x/term
-// Output: type Item, func Pick, func PickMultiple
-// Pos: UI层-交互选择器
-//
-// 本注释在文件修改时自动更新，同时触发 FOLDER_INDEX 和 PROJECT_INDEX 更新
 package picker
 
 import (

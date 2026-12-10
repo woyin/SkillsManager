@@ -59,6 +59,13 @@ func TestPlanCommandBootstrap(t *testing.T) {
 	if !strings.Contains(out, "bootstrap") {
 		t.Errorf("expected bootstrap status, got:\n%s", out)
 	}
+	entries, err := os.ReadDir(projectDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("preview wrote to the project: %v", entries)
+	}
 }
 
 func TestPlanCommandJSONShowsProposal(t *testing.T) {

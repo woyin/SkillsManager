@@ -1,12 +1,6 @@
 // cmd/profile.go 实现 `sm profile` 子命令：list/show/create/update/delete
 // 管理 skills + MCP 的命名预设。create/update 保存前用 ValidateMembers 校验
 // 所有引用存在且唯一（ADR 0012），失败不改写旧 Profile。
-//
-// Input: fmt, strings, github.com/spf13/cobra, github.com/woyin/skills-manager/internal/profile
-// Output: var profileCmd, var profileListCmd, var profileShowCmd, var profileCreateCmd, var profileDeleteCmd, var profileUpdateCmd, func formatList, func splitAndTrim
-// Pos: 控制层-profile命令实现
-//
-// 本注释在文件修改时自动更新，同时触发 FOLDER_INDEX 和 PROJECT_INDEX 更新
 
 package cmd
 

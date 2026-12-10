@@ -1,12 +1,6 @@
 // Package lifecycle 收拢安装与删除的可复用业务单元：安装 job 构建/去重与
 // Placement 批处理结果，以及删除引用扫描/清理（显式入参，不读 cmd 全局）。
 // CLI 仍负责 flags、确认、输出与 ADR 0017 的拒绝/force 决策；本包不做策略。
-//
-// Input: fmt, path/filepath, github.com/woyin/skills-manager/internal/installer, github.com/woyin/skills-manager/internal/registry, github.com/woyin/skills-manager/internal/tool
-// Output: type InstallJob, type BuildOptions, func BuildJobs, func DedupeJobs, type InstallOptions, type JobFailure, type InstallResult, func ApplyJobs
-// Pos: 业务层-安装 job 与 Placement 批处理
-//
-// 本注释在文件修改时自动更新，同时触发 FOLDER_INDEX 和 PROJECT_INDEX 更新
 package lifecycle
 
 import (

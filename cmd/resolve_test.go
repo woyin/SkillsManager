@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/woyin/skills-manager/internal/registry"
+	"github.com/woyin/skills-manager/internal/tool"
 )
 
 // setFlag 返回一个仅置位指定标志的 specialFlags，用于隔离测试单个标志的解析。
@@ -42,6 +43,22 @@ func TestSpecialFlagsResolve(t *testing.T) {
 				t.Errorf("Resolve() = %q, want %q", result, tt.expect)
 			}
 		})
+	}
+}
+
+func TestSpecialDirectoryCatalogAgreement(t *testing.T) {
+	seen := make(map[string]string)
+	for _, spec := range tool.SpecialFlagSpecs() {
+		if spec.SpecialDir == registry.Global || !registry.IsSpecialDir(spec.SpecialDir) {
+			t.Errorf("agent %q has invalid special directory %q", spec.Flag, spec.SpecialDir)
+		}
+		if previous, exists := seen[spec.SpecialDir]; exists {
+			t.Errorf("agents %q and %q share special directory %q", previous, spec.Flag, spec.SpecialDir)
+		}
+		seen[spec.SpecialDir] = spec.Flag
+		if got := tool.NameForSpecialDir(spec.SpecialDir); got != spec.Flag {
+			t.Errorf("NameForSpecialDir(%q) = %q, want %q", spec.SpecialDir, got, spec.Flag)
+		}
 	}
 }
 

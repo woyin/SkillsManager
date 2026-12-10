@@ -1,12 +1,6 @@
 // Package health 提供安装完整性的窄只读扫描：失效/孤立符号链接与丢失的项目记录。
 // 扫描本身只读，不修复；问题与 IO 错误分开返回，由调用方决定呈现与修复方式，
 // 避免 CLI 与 Web 各自实现分类而出现结论分叉。
-//
-// Input: fmt, os, path/filepath, github.com/woyin/skills-manager/internal/symlink
-// Output: type IssueType, const IssueBrokenSymlink, const IssueOrphanedSymlink, const IssueMissingProject, type Issue, type Report, func Scan
-// Pos: 业务层-安装完整性只读扫描
-//
-// 本注释在文件修改时自动更新，同时触发 FOLDER_INDEX 和 PROJECT_INDEX 更新
 package health
 
 import (

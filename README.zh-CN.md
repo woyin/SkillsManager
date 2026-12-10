@@ -610,7 +610,7 @@ SkillsManager/
 ├── data/                    ← 本地状态（gitignore）
 │   ├── sm.db                ← SQLite 数据库
 │   └── backups/             ← 配置备份
-├── docs/                    ← 设计规范和计划
+├── docs/                    ← 升级说明和基准数据
 ├── .github/workflows/       ← CI/CD（Go 测试 + 多平台发布）
 ├── go.mod
 └── LICENSE

@@ -11,12 +11,6 @@
 //
 // clonedRepo 为空时，无法查 git，只能按字面规则推断（commit hash 或限定前缀）；
 // 非限定且非 hash 的 ref 返回 RefUnknown（调用方可按 pinned 处理）。
-//
-// Input: fmt, os/exec, strings
-// Output: func ResolveRefKind, func IsCommitHash
-// Pos: 数据层-git ref类型解析
-//
-// 本注释在文件修改时自动更新，同时触发 FOLDER_INDEX 和 PROJECT_INDEX 更新
 package registry
 
 import (
