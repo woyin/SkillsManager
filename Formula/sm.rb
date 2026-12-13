@@ -7,27 +7,27 @@ class Sm < Formula
   desc "SkillsManager — manage AI agent skills and MCP configurations"
   homepage "https://github.com/woyin/SkillsManager"
   license "MIT"
-  version "0.4.1"
+  version "0.5.0"
 
   on_macos do
     on_arm do
-      url "https://github.com/woyin/SkillsManager/releases/download/v0.4.1/sm_v0.4.1_darwin_arm64.tar.gz"
-      sha256 "87775560c0acd9071991dbcb1bdcb16293cf7ba62456d10c725d17cfe516a735"
+      url "https://github.com/woyin/SkillsManager/releases/download/v0.5.0/sm_v0.5.0_darwin_arm64.tar.gz"
+      sha256 "84aa525a43fce026aeff8851df341b7f11547b10753cbcd9216d8383d78f8dc0"
     end
     on_intel do
-      url "https://github.com/woyin/SkillsManager/releases/download/v0.4.1/sm_v0.4.1_darwin_amd64.tar.gz"
-      sha256 "6dc10923014a9a34c7f9ae99b9beaf68ce51585749fd69c40a510a7a1b72f09f"
+      url "https://github.com/woyin/SkillsManager/releases/download/v0.5.0/sm_v0.5.0_darwin_amd64.tar.gz"
+      sha256 "c89fc4d781e1a0967fad8de56d7e3cff9f47ec5272e4c27dcfb8a0d1d4b146fc"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/woyin/SkillsManager/releases/download/v0.4.1/sm_v0.4.1_linux_arm64.tar.gz"
-      sha256 "14455acfc5dd0af6f1b766e34dc9a2442a70460d8c249910cdbc037ae84724af"
+      url "https://github.com/woyin/SkillsManager/releases/download/v0.5.0/sm_v0.5.0_linux_arm64.tar.gz"
+      sha256 "aff3d8a185a0028f9535e8a8bb6ee99299ed0b095c1f498466cbf562820de999"
     end
     on_intel do
-      url "https://github.com/woyin/SkillsManager/releases/download/v0.4.1/sm_v0.4.1_linux_amd64.tar.gz"
-      sha256 "e836e4867add96082f75e6a170f7f101493424dc6a1f4261e058f59f40261be1"
+      url "https://github.com/woyin/SkillsManager/releases/download/v0.5.0/sm_v0.5.0_linux_amd64.tar.gz"
+      sha256 "240bc2e74d13b70eededc91c0f339d2644fd4b0288a1e662557c43b4d117941d"
     end
   end
 
@@ -37,6 +37,6 @@ class Sm < Formula
   end
 
   test do
-    assert_match "0.4.1", shell_output("#{bin}/sm --version")
+    assert_match "0.5.0", shell_output("#{bin}/sm --version")
   end
 end
