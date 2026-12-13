@@ -5,6 +5,10 @@
 //   - 每个技能独立计算：最新快照（最近可回滚点）永远保留，不受任何上限影响；
 //   - “最新”按最近一次保存时间判定：Save 命中已有快照时刷新其时间戳，
 //     因此刚写入的回滚点不会被按旧 mtime 当作旧快照删除；
+//   - 保存时间仍然并列最新（粗粒度时间戳、时钟回拨）时整组并列保留：
+//     仅凭 mtime 无法分辨哪一个是刚保存的回滚点，宁可少删；
+//   - 历史根与技能目录的符号链接校验与 names 无关：显式指定技能名
+//     也不能穿过链接删除外部快照；
 //   - 计划按“数量上限 → 容量上限”判定，apply=false 只出计划不落盘；
 //   - 校验通过（含旧版 ID）才可能删除；损坏、非法条目一律保留并计入 skipped；
 //   - 历史根、技能目录与快照目录都必须是真实目录，符号链接一律不跟随、不删除。
@@ -128,6 +132,11 @@ func Prune(data string, names []string, r Retention, apply bool) (PruneReport, e
 	if err := r.validate(); err != nil {
 		return report, err
 	}
+	// 历史根校验与 names 无关：显式名字同样不能穿过符号链接的历史根，
+	// 否则 sm prune <skill> --apply 与自动清理会删除外部目录里的快照。
+	if _, _, err := historyRoot(data); err != nil {
+		return report, err
+	}
 	// 空列表（如 CLI 无位置参数）等同于“全部技能”，nil 亦同。
 	if len(names) == 0 {
 		listed, err := listSkills(data)
@@ -162,9 +171,14 @@ func pruneSkill(data, name string, r Retention, apply bool, report *PruneReport)
 	if err != nil {
 		return true, err
 	}
+	// 并列最新的整组都视为回滚点：时间戳相同则无法分辨谁刚被保存。
+	var latestSaved time.Time
+	if len(versions) > 0 {
+		latestSaved = versions[0].Saved
+	}
 	kept, keptBytes := 0, int64(0)
 	var errs []error
-	for i, v := range versions {
+	for _, v := range versions {
 		path := filepath.Join(dir, v.ID)
 		if !isRealDir(path) {
 			report.Skipped++
@@ -178,7 +192,7 @@ func pruneSkill(data, name string, r Retention, apply bool, report *PruneReport)
 		}
 		size := dirSize(path)
 		reason := ""
-		if i > 0 { // 最新快照是最近可回滚点，永远保留。
+		if !v.Saved.Equal(latestSaved) { // 最新（含并列最新）是最近可回滚点，永远保留。
 			switch {
 			case r.MaxVersions > 0 && kept >= r.MaxVersions:
 				reason = ReasonCount
@@ -214,16 +228,26 @@ func isRealDir(path string) bool {
 	return err == nil && info.IsDir()
 }
 
-// listSkills 列出 <data>/history 下可作为历史根目录的技能名。
-func listSkills(data string) ([]string, error) {
+// historyRoot 返回 <data>/history 并校验它不是符号链接；exists 报告其是否存在。
+// 校验必须先于任何按名字的遍历，否则显式技能名会绕过历史根保护。
+func historyRoot(data string) (path string, exists bool, err error) {
 	base := filepath.Join(data, "history")
 	if _, err := os.Lstat(base); errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+		return base, false, nil
 	} else if err != nil {
-		return nil, err
+		return "", false, err
 	}
 	if !isRealDir(base) {
-		return nil, fmt.Errorf("history root %s is not a directory", base)
+		return "", false, fmt.Errorf("history root %s is not a directory", base)
+	}
+	return base, true, nil
+}
+
+// listSkills 列出 <data>/history 下可作为历史根目录的技能名。
+func listSkills(data string) ([]string, error) {
+	base, exists, err := historyRoot(data)
+	if err != nil || !exists {
+		return nil, err
 	}
 	entries, err := os.ReadDir(base)
 	if err != nil {

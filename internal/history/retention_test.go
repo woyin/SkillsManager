@@ -337,3 +337,162 @@ func TestPruneEmptyNameListMeansAllSkills(t *testing.T) {
 		t.Fatalf("empty list report = %+v", report)
 	}
 }
+
+// TestPruneExplicitNamesStillRejectLinkedHistoryRoot 锁定：显式传 names 时
+// 必须先校验历史根。<data>/history 指向外部目录时，只处理“全部技能”的分支
+// 会让显式名字绕开保护（自动清理与 sm prune <skill> --apply 都走显式名字）。
+func TestPruneExplicitNamesStillRejectLinkedHistoryRoot(t *testing.T) {
+	outside, data := t.TempDir(), t.TempDir()
+	outsideSkill := filepath.Join(outside, "demo")
+	if err := os.MkdirAll(outsideSkill, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, content := range []string{"outside-1", "outside-2"} {
+		if err := os.WriteFile(filepath.Join(outsideSkill, "SKILL.md"), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Save(outside, "demo", outsideSkill); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(outside, "history"), filepath.Join(data, "history")); err != nil {
+		t.Fatal(err)
+	}
+
+	report, err := Prune(data, []string{"demo"}, Retention{MaxVersions: 1}, true)
+	if err == nil {
+		t.Fatalf("explicit names accepted linked history root: %+v", report)
+	}
+	after, lerr := List(outside, "demo")
+	if lerr != nil || len(after) != 2 {
+		t.Fatalf("linked root content removed: %d snapshot(s), %v", len(after), lerr)
+	}
+}
+
+// TestStampSavedFallsBackToSecondStep 锁定时间戳取整时的回退：低精度文件系统
+// 会把纳秒级增量抹平，stampSaved 必须读回确认，并用秒级步长让刚保存的快照
+// 仍然严格最新（而不是留在并列里靠清理兜底）。
+func TestStampSavedFallsBackToSecondStep(t *testing.T) {
+	data := t.TempDir()
+	ids := seed(t, data, "demo", "a")
+	dir := filepath.Join(data, "history", "demo")
+
+	orig := snapshotChtimes
+	snapshotChtimes = func(name string, atime, mtime time.Time) error {
+		truncated := mtime.Truncate(time.Second) // 模拟 1 秒精度：抹掉纳秒增量。
+		return os.Chtimes(name, truncated, truncated)
+	}
+	t.Cleanup(func() { snapshotChtimes = orig })
+
+	src := t.TempDir()
+	if err := os.WriteFile(filepath.Join(src, "SKILL.md"), []byte("b"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := Save(data, "demo", src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved == ids[0] {
+		t.Fatal("expected a fresh snapshot")
+	}
+	info, err := os.Lstat(filepath.Join(dir, saved))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldInfo, err := os.Lstat(filepath.Join(dir, ids[0]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.ModTime().After(oldInfo.ModTime()) {
+		t.Fatalf("stamped %v not after previous %v (no second-step retry)", info.ModTime(), oldInfo.ModTime())
+	}
+	versions, err := List(data, "demo")
+	if err != nil || len(versions) == 0 || versions[0].ID != saved {
+		t.Fatalf("List = %+v, %v (saved %s)", versions, err, saved)
+	}
+}
+
+// TestSaveStampsJustSavedAsNewest 锁定：即使旧快照的保存时间在将来（时钟回拨、
+// 粗粒度时间戳取整），刚保存的快照也必须成为 List 第一项；若文件系统连
+// 严格递增都给不出，清理仍必须保住并列最新的整组，绝不删刚保存的回滚点。
+func TestSaveStampsJustSavedAsNewest(t *testing.T) {
+	data := t.TempDir()
+	ids := seed(t, data, "demo", "a", "b")
+	dir := filepath.Join(data, "history", "demo")
+	// 模拟被取整到秒、且时钟偏快的旧快照时间戳。
+	future := time.Now().Add(2 * time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(filepath.Join(dir, ids[0]), future, future); err != nil {
+		t.Fatal(err)
+	}
+	src := t.TempDir()
+	if err := os.WriteFile(filepath.Join(src, "SKILL.md"), []byte("c"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := Save(data, "demo", src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	versions, err := List(data, "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(versions) == 0 || versions[0].ID != saved {
+		t.Fatalf("just-saved snapshot is not newest: %+v (saved %s)", versions, saved)
+	}
+
+	report, err := Prune(data, []string{"demo"}, Retention{MaxVersions: 1}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Resolve(data, "demo", saved); err != nil {
+		t.Fatalf("just-saved rollback point removed (%+v): %v", report, err)
+	}
+	if report.Removed > len(versions)-1 {
+		t.Fatalf("report = %+v", report)
+	}
+}
+
+// TestPruneKeepsTiedLatestRollbackPoint 锁定：并列保存时间时，“刚保存的回滚点”
+// 不能被删。Save 必须给出严格更新的保存时间，Prune 在仍有并列时保留整组最新。
+func TestPruneKeepsTiedLatestRollbackPoint(t *testing.T) {
+	data := t.TempDir()
+	ids := seed(t, data, "demo", "a", "b")
+	if len(ids) != 2 {
+		t.Fatalf("seeded %d snapshot(s)", len(ids))
+	}
+	dir := filepath.Join(data, "history", "demo")
+	// 模拟粗粒度时间戳：两个快照并列最新。
+	tie := time.Now().Add(-time.Hour).Truncate(time.Second)
+	for _, id := range ids {
+		if err := os.Chtimes(filepath.Join(dir, id), tie, tie); err != nil {
+			t.Fatal(err)
+		}
+	}
+	report, err := Prune(data, []string{"demo"}, Retention{MaxVersions: 1}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Removed != 0 || report.Kept != 2 {
+		t.Fatalf("tied rollback point pruned: %+v", report)
+	}
+
+	// 重新保存旧内容（模拟回滚把它刷新为最新）：现在它应成为唯一最新快照，
+	// 清理才能安全删掉并列之外的其它快照。
+	src := t.TempDir()
+	if err := os.WriteFile(filepath.Join(src, "SKILL.md"), []byte("a"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if saved, err := Save(data, "demo", src); err != nil || saved != ids[1] {
+		t.Fatalf("save = %q, %v (oldest %q)", saved, err, ids[1])
+	}
+	report, err = Prune(data, []string{"demo"}, Retention{MaxVersions: 1}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Removed != 1 {
+		t.Fatalf("report = %+v", report)
+	}
+	if _, err := Resolve(data, "demo", ids[1]); err != nil {
+		t.Fatalf("just-saved rollback point removed: %v", err)
+	}
+}

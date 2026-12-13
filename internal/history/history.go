@@ -151,8 +151,7 @@ func Save(data, name, src string) (string, error) {
 		_, err = Resolve(data, name, id)
 		if err == nil {
 			// 命中已有快照：刷新时间戳记录“最近保存”，清理时据此保护回滚点。
-			now := time.Now()
-			if terr := os.Chtimes(dest, now, now); terr != nil {
+			if terr := stampSaved(dir, id); terr != nil {
 				return id, fmt.Errorf("refreshing snapshot timestamp: %w", terr)
 			}
 		}
@@ -169,7 +168,64 @@ func Save(data, name, src string) (string, error) {
 	if err = Verify(stage, id); err != nil {
 		return "", err
 	}
-	return id, os.Rename(stage, dest)
+	if err = os.Rename(stage, dest); err != nil {
+		return "", err
+	}
+	if err = stampSaved(dir, id); err != nil {
+		return id, fmt.Errorf("stamping snapshot timestamp: %w", err)
+	}
+	return id, nil
+}
+
+// snapshotChtimes 是 stampSaved 写时间的实现点：测试用它模拟低精度文件系统
+// 对时间戳的向下取整，默认即 os.Chtimes。
+var snapshotChtimes = os.Chtimes
+
+// stampSaved 把快照的保存时间置为严格晚于同技能其它快照的时刻，使刚保存的
+// 回滚点成为 List 的第一项。目录 mtime 精度有限：粗粒度文件系统会把写入的
+// 时间戳取整（HFS+ 1s、FAT 2s），纳秒级增量可能被抹平后重新与旧快照并列。
+// 因此写完立即读回校验，被取整就退到更粗的步长重试；若文件系统连秒级都
+// 做不到，保留已落盘的最佳值并返回成功——清理侧以“并列最新整组保留”兜底，
+// 宁可少删也不会误删刚保存的回滚点，绝不因为时间戳精度让 Save 失败。
+func stampSaved(dir, id string) error {
+	path := filepath.Join(dir, id)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	newest := time.Time{}
+	for _, e := range entries {
+		if !e.IsDir() || !validID(e.Name()) {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		if info.ModTime().After(newest) {
+			newest = info.ModTime()
+		}
+	}
+	stamp := time.Now()
+	if !stamp.After(newest) {
+		stamp = newest
+	}
+	for _, step := range []time.Duration{time.Nanosecond, time.Second, 2 * time.Second} {
+		stamp = stamp.Add(step)
+		if err = snapshotChtimes(path, stamp, stamp); err != nil {
+			return err
+		}
+		info, lerr := os.Lstat(path)
+		if lerr != nil {
+			return lerr
+		}
+		if info.ModTime().After(newest) {
+			return nil
+		}
+		// 取整吃掉了增量：以实际落盘值为基准，换更粗的步长再试。
+		stamp = info.ModTime()
+	}
+	return nil
 }
 func Verify(dir, id string) error {
 	actual, err := Hash(dir)

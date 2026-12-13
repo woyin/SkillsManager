@@ -1050,6 +1050,8 @@ func printScoreDelta(label string, before, after *registry.SkillScore) {
 // pruneHistory 在更新/回滚事务成功后按用户配置清理历史快照。
 // 仅当配置里显式开启自动清理才动作；失败场景或清理自身出错只提示，
 // 不改变命令退出码，也不影响已完成的内容写入。
+// 清理提示一律写 stderr：即使当前命令没开 --json（如 rollback --json），
+// stdout 也必须保持纯 JSON。
 func pruneHistory(names []string, updateFailed bool) {
 	if updateFailed || len(names) == 0 {
 		return
@@ -1067,7 +1069,7 @@ func pruneHistory(names []string, updateFailed bool) {
 		fmt.Fprintf(os.Stderr, "warning: history cleanup: %v\n", err)
 	}
 	if report.Removed > 0 {
-		fmt.Fprintf(updateLog(), "Pruned %d history snapshot(s), freed %d bytes\n", report.Removed, report.Freed)
+		fmt.Fprintf(os.Stderr, "Pruned %d history snapshot(s), freed %d bytes\n", report.Removed, report.Freed)
 	}
 }
 
