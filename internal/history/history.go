@@ -58,7 +58,13 @@ func List(data, name string) ([]Version, error) {
 		o := registry.New(dir).ReadOrigin(filepath.Join(dir, e.Name())).Origin
 		versions = append(versions, Version{ID: e.Name(), Saved: info.ModTime(), Source: o.Source, Commit: o.Commit})
 	}
-	sort.Slice(versions, func(i, j int) bool { return versions[i].Saved.After(versions[j].Saved) })
+	// 同一时间戳时按 ID 排序，保证 List 结果稳定可复现。
+	sort.Slice(versions, func(i, j int) bool {
+		if versions[i].Saved.Equal(versions[j].Saved) {
+			return versions[i].ID > versions[j].ID
+		}
+		return versions[i].Saved.After(versions[j].Saved)
+	})
 	return versions, nil
 }
 
@@ -143,6 +149,13 @@ func Save(data, name, src string) (string, error) {
 	dest := filepath.Join(dir, id)
 	if _, e := os.Lstat(dest); e == nil {
 		_, err = Resolve(data, name, id)
+		if err == nil {
+			// 命中已有快照：刷新时间戳记录“最近保存”，清理时据此保护回滚点。
+			now := time.Now()
+			if terr := os.Chtimes(dest, now, now); terr != nil {
+				return id, fmt.Errorf("refreshing snapshot timestamp: %w", terr)
+			}
+		}
 		return id, err
 	}
 	stage, err := os.MkdirTemp(dir, ".snapshot-*")

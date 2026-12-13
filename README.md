@@ -585,6 +585,9 @@ sm update demo --json
 sm history demo --json
 sm rollback demo <id>
 sm rollback demo <id> --apply
+sm prune demo
+sm prune demo --apply --json
+sm retention --max-versions 20 --max-bytes 104857600 --auto
 sm backup --name before-update --json
 sm restore before-update --dry-run --json
 ```
@@ -596,6 +599,8 @@ sm restore before-update --dry-run --json
 `update --dry-run` lists local targets without fetching. Actual updates support JSON counts for updates, skips and errors. Missing names, damaged provenance and refresh failures exit nonzero. Pinned versions and local snapshots are healthy skips. Drop the former boolean `--registry` alias from scripts or pass a directory.
 
 Before refreshing Git-origin Registry originals, sm saves versions in `history/` under the data directory. Rollback previews by default and snapshots the current version before applying. Links follow the restored original. Copies and project locks remain unchanged. New snapshots track empty directories, executable bits and resolvable relative links within the skill. Older IDs remain readable. Use Git history for direct Git checkouts. History is independent of backup rotation and consumes disk space.
+
+Saved versions can be bounded per skill. `sm prune` previews the cleanup plan and `--apply` deletes it; `--max-versions` and `--max-bytes` override the stored limits for one run. The policy lives in `<data>/history-retention.json` (`automatic`, `maxVersions`, `maxBytes`; `0` means unlimited) and `sm retention` prints or updates it. Automatic cleanup is **off** by default; with `--auto` a successful `sm update` or `sm rollback --apply` prunes only the skills it just refreshed, and only after the write transaction commits — any update error skips cleanup. The newest snapshot of each skill is the latest rollback point and is always kept, even when it alone exceeds a limit; re-saving existing content refreshes its timestamp so it stays the newest. Cleanup verifies every snapshot before deleting (legacy IDs included), keeps unreadable or tampered snapshots, never follows symbolic links and rejects a linked history root. `--json` prints the plan.
 
 Backups use SQLite online snapshots, including committed WAL data. Successful writes replace same-name archives. Restore overlays archived files, retains extra files and attempts rollback on write errors. Close other writers before restoring. If SQLite confirms corruption, restore validates the replacement and retains the damaged database under `corrupt-*` in the data directory. A nonempty WAL or rollback journal blocks this recovery. Backup rejects symbolic links and special files.
 

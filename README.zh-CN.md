@@ -419,6 +419,9 @@ sm update demo --json
 sm history demo --json
 sm rollback demo <id>
 sm rollback demo <id> --apply
+sm prune demo
+sm prune demo --apply --json
+sm retention --max-versions 20 --max-bytes 104857600 --auto
 sm backup --name before-update --json
 sm restore before-update --dry-run --json
 ```
@@ -430,6 +433,8 @@ sm restore before-update --dry-run --json
 `update --dry-run` 只列出本地目标，不联网。执行时 `--json` 输出更新、跳过和错误数量。名称未找到、来源损坏或刷新失败时返回非零退出码。固定版本和本地快照正常跳过。原来的 `sm update --registry` 简写改为 `sm update`，`--registry` 现在必须带目录。
 
 跟踪 Git 来源的 Registry 原件在更新之前保存到 `--data` 目录下的 `history/`。`rollback` 默认预览，`--apply` 会先保存当前版本。链接安装随原件变化，复制安装和项目锁不会自动改写。新版快照还记录空目录、可执行位和技能内部可解析的相对链接。旧版 ID 仍可读取。直接 Git 工作树使用 Git 自身的历史。历史独立于备份轮换，需留意磁盘使用量。
+
+历史版本可按技能限制。`sm prune` 默认只预览清理计划，`--apply` 才删除；`--max-versions` 与 `--max-bytes` 只对本次运行覆盖已存策略。策略文件是 `<data>/history-retention.json`（`automatic`、`maxVersions`、`maxBytes`，`0` 表示不限），`sm retention` 用于查看或修改。自动清理**默认关闭**；开启 `--auto` 后，只有成功的 `sm update` 或 `sm rollback --apply` 会清理本次刷新的技能，且必须等写入事务提交成功——任何更新错误都会跳过清理。每个技能的最新快照就是最近可回滚点，即使单独超出上限也保留；重复保存已有内容会刷新其时间戳，保持“最新”身份。清理前会校验每个快照（含旧版 ID），无法读取或被篡改的快照一律保留，从不跟随符号链接，历史根是链接时直接拒绝。`--json` 输出清理计划。
 
 备份用 SQLite 在线快照保留已提交的 WAL 数据。同名归档仅在写入成功后替换。恢复会覆盖归档内的文件，保留额外文件，遇到普通写入错误时尝试回滚。恢复前请关闭其他写入进程。当前数据库明确损坏时，会先验证替换库，再把损坏原件保留在数据目录的 `corrupt-*` 子目录中。如存在非空 WAL 或回滚日志，恢复会停止。备份不跟随符号链接，发现链接或特殊文件会报错。
 

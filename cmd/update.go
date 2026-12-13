@@ -15,6 +15,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/woyin/skills-manager/internal/concurrency"
+	"github.com/woyin/skills-manager/internal/history"
 	"github.com/woyin/skills-manager/internal/registry"
 	"github.com/woyin/skills-manager/internal/symlink"
 	"github.com/woyin/skills-manager/internal/tool"
@@ -219,6 +220,7 @@ func updateCollectedTargets(targets installedUpdateTargets, projectDir string) e
 	}
 	summary.add(updateGitTargets(targets.gitRepos))
 
+	var rewritten []string
 	// origin-backed skills：按 Source+Ref 分组 → 刷新 cache → 回写 registry。
 	// 回写后刷新项目 skills-lock.json 中对应条目的 computedHash，避免
 	// update 拉取新内容后锁文件哈希过期。
@@ -227,7 +229,8 @@ func updateCollectedTargets(targets installedUpdateTargets, projectDir string) e
 		fmt.Fprintf(updateLog(), "Refreshing %d origin-backed skill group(s)\n", len(groups))
 		var refreshed []updater.OriginTarget
 		for _, g := range groups {
-			u, s, e := refreshOriginGroup(g)
+			u, s, e, written := refreshOriginGroup(g)
+			rewritten = append(rewritten, written...)
 			summary.addCounts(u, s, e)
 			if e == 0 && u > 0 {
 				for _, target := range g.Targets {
@@ -257,6 +260,10 @@ func updateCollectedTargets(targets installedUpdateTargets, projectDir string) e
 		warnOrphans(targets.orphans)
 		summary.Errors += len(targets.orphans)
 	}
+
+	// 历史清理只在本次更新全部成功之后进行：任一组失败都跳过，
+	// 避免失败场景下删掉可用于回滚的快照；范围限定为本次真正写入的技能。
+	pruneHistory(rewritten, summary.Errors > 0)
 
 	if updateJSON {
 		if err := json.NewEncoder(os.Stdout).Encode(summary); err != nil {
@@ -396,7 +403,7 @@ func printOriginFailures(failures []updater.TargetFailure) {
 // refreshOriginGroup 刷新一组同 source+ref 的技能并输出结果。
 // 组级错误（cache/pull/状态检查）计整组 errors；技能级失败计入 errors；
 // pinned 计为 skipped。业务由 internal/updater 执行，输出留在 cmd。
-func refreshOriginGroup(g updater.OriginGroup) (updated, skipped, errors int) {
+func refreshOriginGroup(g updater.OriginGroup) (updated, skipped, errors int, written []string) {
 	label := g.Source
 	if g.Ref != "" {
 		label += "@" + g.Ref
@@ -406,11 +413,13 @@ func refreshOriginGroup(g updater.OriginGroup) (updated, skipped, errors int) {
 	res, err := updater.RefreshOriginGroup(g, originOptions())
 	if err != nil {
 		fmt.Fprintf(updateLog(), "ERROR: %v\n", err)
-		return 0, 0, len(g.Targets)
+		return 0, 0, len(g.Targets), nil
 	}
 	printOriginFailures(res.Failures)
-	// Registry 内容更新不会传播到 --copy 实体：仅对本次成功写入的技能提示。
 	for _, t := range refreshedTargets(g.Targets, res.Failures) {
+		// 只有本次真正写入的技能才进入历史清理范围。
+		written = append(written, t.Name)
+		// Registry 内容更新不会传播到 --copy 实体：仅对成功写入的技能提示。
 		warnCopyInstallsStale(t.Name)
 	}
 	errN := len(res.Failures)
@@ -422,19 +431,19 @@ func refreshOriginGroup(g updater.OriginGroup) (updated, skipped, errors int) {
 			fmt.Fprintf(updateLog(), "SKIPPED: pinned at %s (rewrote %d)\n", shortHash(res.CommitAfter), res.Written)
 		}
 		// pinned 计为 skipped；rewrite 失败另计 errors。
-		return 0, len(g.Targets) - errN, errN
+		return 0, len(g.Targets) - errN, errN, written
 	}
 
 	if errN > 0 {
 		fmt.Fprintf(updateLog(), "ERROR: rewrote %d, failed %d\n", res.Written, errN)
-		return res.Written, 0, errN
+		return res.Written, 0, errN, written
 	}
 	if res.CommitBefore != res.CommitAfter {
 		fmt.Fprintf(updateLog(), "OK (%s → %s), rewrote %d skill(s)\n", shortHash(res.CommitBefore), shortHash(res.CommitAfter), res.Written)
 	} else {
 		fmt.Fprintf(updateLog(), "OK (already up to date), rewrote %d skill(s)\n", res.Written)
 	}
-	return res.Written, 0, 0
+	return res.Written, 0, 0, written
 }
 
 // rewriteOriginSkills 从 cacheDir 原子回写一组 Registry 原件（由 updater 执行），
@@ -1035,6 +1044,30 @@ func printScoreDelta(label string, before, after *registry.SkillScore) {
 	fmt.Fprintf(updateLog(), "  %s Score: %d → %d (%s%d)", marker, before.Total, after.Total, sign, delta)
 	if len(after.Notes) > 0 && delta < 0 {
 		fmt.Fprintf(updateLog(), "  [%s]", strings.Join(after.Notes, ", "))
+	}
+}
+
+// pruneHistory 在更新/回滚事务成功后按用户配置清理历史快照。
+// 仅当配置里显式开启自动清理才动作；失败场景或清理自身出错只提示，
+// 不改变命令退出码，也不影响已完成的内容写入。
+func pruneHistory(names []string, updateFailed bool) {
+	if updateFailed || len(names) == 0 {
+		return
+	}
+	cfg, err := history.LoadRetention(DataDir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "warning: history retention config: %v\n", err)
+		return
+	}
+	if !cfg.Automatic {
+		return
+	}
+	report, err := history.Prune(DataDir, names, cfg, true)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "warning: history cleanup: %v\n", err)
+	}
+	if report.Removed > 0 {
+		fmt.Fprintf(updateLog(), "Pruned %d history snapshot(s), freed %d bytes\n", report.Removed, report.Freed)
 	}
 }
 
