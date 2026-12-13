@@ -272,6 +272,12 @@ func (r *Registry) WriteOrigin(skillDir string, origin SkillOrigin) error {
 // 存在但不可解析时返回 ClassOrphan + HasFile=true + Valid=false。
 // 兼容旧 schema：缺 source_kind → git；缺 ref_kind 按推断规则。
 func (r *Registry) ReadOrigin(skillDir string) OriginRead {
+	return ReadOriginDir(skillDir)
+}
+
+// ReadOriginDir 是 ReadOrigin 的包级形式：只需要技能目录即可读取 provenance。
+// 供不持有 *Registry 的列举/导出路径（如 itemDetail）复用同一套兼容规则。
+func ReadOriginDir(skillDir string) OriginRead {
 	path := filepath.Join(skillDir, OriginFile)
 	data, err := os.ReadFile(path)
 	if err != nil {

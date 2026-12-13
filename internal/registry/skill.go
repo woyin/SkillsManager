@@ -430,18 +430,44 @@ func (r *Registry) GetSkillPath(name, category, special string) (string, error) 
 
 // itemDetailFromInfo 用已获得的 FileInfo 构造一条 ItemDetail。
 // info 为 nil 时 LastUpdated 留空。
+//
+// 来源优先取 .sm-origin.json：Registry 技能副本刻意不含 .git（拷贝时跳过），
+// 只读 .git/config 会让所有已注册技能导出成空 source_url。.git 远端仅作为
+// 旧版整仓克隆条的兜底。
 func itemDetailFromInfo(name, category, path string, info os.FileInfo) ItemDetail {
 	lastUpdated := ""
 	if info != nil {
 		lastUpdated = info.ModTime().UTC().Format("2006-01-02T15:04:05Z")
 	}
-	return ItemDetail{
+	detail := ItemDetail{
 		Name:        name,
 		Category:    category,
 		Path:        path,
-		SourceURL:   gitRemoteURL(path),
 		LastUpdated: lastUpdated,
 	}
+	if origin, ok := skillOriginForExport(path); ok {
+		detail.SourceURL = origin.Source
+		detail.SourceKind = string(origin.SourceKind)
+		detail.Ref = origin.Ref
+		detail.RefKind = string(origin.RefKind)
+		detail.SubPath = origin.SubPath
+		detail.Commit = origin.Commit
+	}
+	return detail
+}
+
+// skillOriginForExport 返回技能的 provenance：优先 .sm-origin.json（目录副本
+// 不含 .git 时唯一来源，兼容旧 schema），缺失或损坏时退回 .git 远端。
+// 兜底值与 origin 的差别是 SubPath 为空：无法断言技能在仓库内的位置，
+// 导入端必须按 frontmatter name 重新定位，而不是假定仓库根。
+func skillOriginForExport(skillDir string) (SkillOrigin, bool) {
+	if read := ReadOriginDir(skillDir); read.Valid && read.Origin.Source != "" {
+		return read.Origin, true
+	}
+	if remote := gitRemoteURL(skillDir); remote != "" {
+		return SkillOrigin{SourceKind: SourceGit, Source: remote}, true
+	}
+	return SkillOrigin{}, false
 }
 
 // itemDetail 是 itemDetailFromInfo 的兼容封装：当调用方未持有 FileInfo

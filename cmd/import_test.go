@@ -3,6 +3,7 @@ package cmd
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/woyin/skills-manager/internal/db"
@@ -262,5 +263,231 @@ func TestPerformImportReplaceReplacesSkillProfilePromptAndProject(t *testing.T) 
 	}
 	if _, err := prompt.NewManager(filepath.Join(RegistryDir, "prompts")).Load("old"); err == nil {
 		t.Fatal("old prompt set was not removed")
+	}
+}
+
+// ── 技能来源缺失回归（真实 git CLI，隔离 registry/data）──
+
+// makeImportGitRepo 造一个含根 SKILL.md 与 skills/<deep>/SKILL.md 的本地 git 仓库。
+func makeImportGitRepo(t *testing.T, deep string) string {
+	t.Helper()
+	repo := filepath.Join(t.TempDir(), "multi.git")
+	if err := os.MkdirAll(repo, 0755); err != nil {
+		t.Fatal(err)
+	}
+	gitCmd(t, repo, "init", "-q", "-b", "main")
+	gitCmd(t, repo, "config", "user.email", "t@example.com")
+	gitCmd(t, repo, "config", "user.name", "T")
+	write := func(rel, name string) {
+		t.Helper()
+		dir := filepath.Join(repo, rel)
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		body := "---\nname: " + name + "\ndescription: import regression skill for " + name + "\n---\n# " + name + "\n"
+		if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte(body), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("", "root-skill")
+	write(filepath.Join("skills", deep), deep)
+	gitCmd(t, repo, "add", "-A")
+	gitCmd(t, repo, "commit", "-qm", "v1")
+	return repo
+}
+
+// TestImportRebuildsRegistrySkillFromProvenance 是用户报告场景的端到端回归：
+// sm add 本地 demo.git → sm export → 全新 registry 上 sm import，来源必须能还原。
+func TestImportRebuildsRegistrySkillFromProvenance(t *testing.T) {
+	isolateExportImportEnv(t)
+	importMerge, importReplace = true, false
+
+	repo := makeGitRepo(t, "demo")
+	if err := runRootCmd(t, "add", repo, "--all"); err != nil {
+		t.Fatalf("sm add failed: %v", err)
+	}
+	bundle := filepath.Join(t.TempDir(), "export.json")
+	if err := runRootCmd(t, "export", "-o", bundle); err != nil {
+		t.Fatalf("sm export failed: %v", err)
+	}
+
+	fresh := filepath.Join(t.TempDir(), "fresh-registry")
+	if err := os.MkdirAll(fresh, 0755); err != nil {
+		t.Fatal(err)
+	}
+	RegistryDir = fresh
+	if err := runRootCmd(t, "import", bundle); err != nil {
+		t.Fatalf("sm import failed: %v", err)
+	}
+
+	reg := registry.New(RegistryDir)
+	skillDir, err := reg.FindSkillDir("demo")
+	if err != nil || skillDir == "" {
+		t.Fatalf("demo skill not imported: %v", err)
+	}
+	read := reg.ReadOrigin(skillDir)
+	if !read.Valid {
+		t.Fatalf("imported skill has no origin: %+v", read)
+	}
+	if read.Origin.SourceKind != registry.SourceGit || read.Origin.Source != repo {
+		t.Fatalf("imported origin = %+v, want git %q", read.Origin, repo)
+	}
+	if read.Origin.SubPath != "skills/demo" {
+		t.Fatalf("imported sub_path = %q, want skills/demo", read.Origin.SubPath)
+	}
+	if read.Origin.Commit == "" {
+		t.Fatal("imported origin must record a commit")
+	}
+}
+
+// TestImportRefusesMissingSourceBeforeReplaceClearsRegistry 确认 --replace 在校验
+// 失败时完全不改动现有 registry（旧实现先清空再静默跳过）。
+func TestImportRefusesMissingSourceBeforeReplaceClearsRegistry(t *testing.T) {
+	isolateExportImportEnv(t)
+	importMerge, importReplace = false, true
+
+	seed := filepath.Join(t.TempDir(), "keep-me")
+	if err := os.MkdirAll(seed, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(seed, "SKILL.md"), []byte("---\nname: keep-me\ndescription: existing registry skill that must survive\n---\n# keep-me\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	reg := registry.New(RegistryDir)
+	if _, err := reg.Register(seed, "", registry.SkillOrigin{SourceKind: registry.SourceLocalSnapshot, Source: seed}, false); err != nil {
+		t.Fatalf("seeding registry: %v", err)
+	}
+
+	data := &ExportData{Skills: map[string][]registry.ItemDetail{
+		"global": {{Name: "ghost", Category: "global"}},
+	}}
+	err := performImport(data)
+	if err == nil {
+		t.Fatal("import must fail when a skill has no reconstructible source")
+	}
+	if !strings.Contains(err.Error(), "sm sync") {
+		t.Fatalf("error should point at `sm sync` for offline transfer, got: %v", err)
+	}
+	if dir, _ := reg.FindSkillDir("keep-me"); dir == "" {
+		t.Fatal("--replace cleared the registry even though validation failed")
+	}
+}
+
+// TestImportProfileOnlyReplaceKeepsUnprovidedSkills 确认旧配置文件只带 profiles 时
+// --replace 不会清空未提供的技能（避免误删）。
+func TestImportProfileOnlyReplaceKeepsUnprovidedSkills(t *testing.T) {
+	isolateExportImportEnv(t)
+	importMerge, importReplace = false, true
+
+	seed := filepath.Join(t.TempDir(), "keep-me")
+	if err := os.MkdirAll(seed, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(seed, "SKILL.md"), []byte("---\nname: keep-me\ndescription: existing registry skill that must survive\n---\n# keep-me\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	reg := registry.New(RegistryDir)
+	if _, err := reg.Register(seed, "", registry.SkillOrigin{SourceKind: registry.SourceLocalSnapshot, Source: seed}, false); err != nil {
+		t.Fatalf("seeding registry: %v", err)
+	}
+
+	data := &ExportData{Profiles: map[string]*profile.Config{
+		"team": {Skills: []string{"keep-me"}},
+	}}
+	if err := performImport(data); err != nil {
+		t.Fatalf("profile-only import failed: %v", err)
+	}
+	if dir, _ := reg.FindSkillDir("keep-me"); dir == "" {
+		t.Fatal("profile-only --replace must not remove skills the file does not provide")
+	}
+}
+
+// TestImportRespectsSubPathInsteadOfWholeRepo 确认带 sub_path 的条目导入的是子目录
+// 技能，而不是把含根 SKILL.md 的整仓当作技能导入。
+func TestImportRespectsSubPathInsteadOfWholeRepo(t *testing.T) {
+	isolateExportImportEnv(t)
+	importMerge, importReplace = true, false
+
+	repo := makeImportGitRepo(t, "deep-skill")
+	reg := registry.New(RegistryDir)
+	deepDir := filepath.Join(repo, "skills", "deep-skill")
+	if _, err := reg.Register(deepDir, "global", registry.SkillOrigin{
+		SourceKind: registry.SourceGit,
+		Source:     repo,
+		Ref:        "main",
+		RefKind:    registry.RefBranch,
+		SubPath:    "skills/deep-skill",
+	}, false); err != nil {
+		t.Fatalf("seeding sub-path skill: %v", err)
+	}
+
+	data, err := buildExportData(parseIncludeFlags("registry"))
+	if err != nil {
+		t.Fatalf("buildExportData failed: %v", err)
+	}
+	RegistryDir = filepath.Join(t.TempDir(), "fresh-registry")
+	if err := os.MkdirAll(RegistryDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := performImport(data); err != nil {
+		t.Fatalf("performImport failed: %v", err)
+	}
+
+	fresh := registry.New(RegistryDir)
+	if dir, _ := fresh.FindSkillDir("deep-skill"); dir == "" {
+		t.Fatal("sub-path skill was not imported")
+	}
+	if dir, _ := fresh.FindSkillDir("root-skill"); dir != "" {
+		t.Fatalf("whole repo was imported as a skill: %s", dir)
+	}
+}
+
+// TestImportLegacyExportWithoutProvenance 覆盖旧导出格式：只有 source_url 与 name，
+// 没有 source_kind/sub_path。必须按技能名在来源里定位，不能整仓导入。
+func TestImportLegacyExportWithoutProvenance(t *testing.T) {
+	isolateExportImportEnv(t)
+	importMerge, importReplace = true, false
+
+	repo := makeImportGitRepo(t, "deep-skill")
+	data := &ExportData{Skills: map[string][]registry.ItemDetail{
+		"global": {{Name: "deep-skill", SourceURL: repo}},
+	}}
+	if err := performImport(data); err != nil {
+		t.Fatalf("legacy import failed: %v", err)
+	}
+
+	reg := registry.New(RegistryDir)
+	dir, _ := reg.FindSkillDir("deep-skill")
+	if dir == "" {
+		t.Fatal("legacy export entry was not imported")
+	}
+	if other, _ := reg.FindSkillDir("root-skill"); other != "" {
+		t.Fatalf("legacy import pulled in the whole repo: %s", other)
+	}
+	read := reg.ReadOrigin(dir)
+	if read.Origin.SubPath != "skills/deep-skill" {
+		t.Fatalf("recovered sub_path = %q, want skills/deep-skill", read.Origin.SubPath)
+	}
+}
+
+// TestImportMissingLocalSourceReportsSync 确认本地快照来源在本机不存在时给出
+// 明确的离线搬运指引，而不是静默跳过。
+func TestImportMissingLocalSourceReportsSync(t *testing.T) {
+	isolateExportImportEnv(t)
+	importMerge, importReplace = true, false
+
+	gone := filepath.Join(t.TempDir(), "gone", "demo")
+	data := &ExportData{Skills: map[string][]registry.ItemDetail{
+		"global": {{Name: "demo", SourceURL: gone}},
+	}}
+	err := performImport(data)
+	if err == nil {
+		t.Fatal("import must fail when the local source is gone")
+	}
+	if !strings.Contains(err.Error(), "sm sync") {
+		t.Fatalf("error should point at `sm sync`, got: %v", err)
+	}
+	if dir, _ := registry.New(RegistryDir).FindSkillDir("demo"); dir != "" {
+		t.Fatal("a skill was written even though import failed")
 	}
 }

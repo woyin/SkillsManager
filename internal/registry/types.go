@@ -50,13 +50,21 @@ type Registry struct {
 	dir string
 }
 
-// ItemDetail 描述一条注册表条目，供 Web API 与 list 命令使用。
+// ItemDetail 描述一条注册表条目，供 Web API、list 与 export 命令使用。
 type ItemDetail struct {
 	Name        string `json:"name"`
 	Category    string `json:"category,omitempty"`   // 技能所属分类（MCP 为空）
 	Path        string `json:"path"`                 // 磁盘绝对路径
-	SourceURL   string `json:"source_url,omitempty"` // git 远端 URL（若为 git 管理）
+	SourceURL   string `json:"source_url,omitempty"` // 来源地址（origin 元数据优先，其次 .git 远端）
 	LastUpdated string `json:"last_updated"`         // ISO8601 修改时间
+
+	// 以下字段是 provenance（.sm-origin.json 的导出投影），供 sm export/import
+	// 重建可刷新的来源。旧导出文件没有这些字段时留空，导入端按 source_url 推断。
+	SourceKind string `json:"source_kind,omitempty"` // git / local-snapshot / well-known
+	Ref        string `json:"ref,omitempty"`         // 请求的 ref（分支/tag/commit）
+	RefKind    string `json:"ref_kind,omitempty"`    // default-branch/branch/tag/commit
+	SubPath    string `json:"sub_path,omitempty"`    // 技能在来源内的相对路径
+	Commit     string `json:"commit,omitempty"`      // 物化时的 commit
 }
 
 // DiscoveredSkill 表示在某个仓库/目录中发现的一个技能。

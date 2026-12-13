@@ -6,8 +6,10 @@ package cmd
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -97,6 +99,10 @@ func buildExportData(include map[string]bool) (*ExportData, error) {
 }
 
 // exportRegistry 导出注册表 skills 与 MCP。
+//
+// 来源地址来自每个技能的 origin 元数据：Registry 技能副本不含 .git（拷贝时
+// 被跳过），只看 .git/config 会把所有已注册技能的 source_url 导成空值。
+// 写盘前抹掉 URL 内嵌凭证，避免可分享的导出文件泄露 token。
 func exportRegistry(data *ExportData) error {
 	reg := registry.New(RegistryDir)
 
@@ -104,14 +110,100 @@ func exportRegistry(data *ExportData) error {
 	if err != nil {
 		return fmt.Errorf("listing skills: %w", err)
 	}
+	for category, items := range skills {
+		for i := range items {
+			items[i].SourceURL = redactSourceCredentials(items[i].SourceURL)
+		}
+		skills[category] = items
+	}
 	data.Skills = skills
+	warnUnreconstructibleSkills(skills)
 
 	mcp, err := reg.ListMCPDetails()
 	if err != nil {
 		return fmt.Errorf("listing MCP: %w", err)
 	}
+	for i := range mcp {
+		mcp[i].SourceURL = redactSourceCredentials(mcp[i].SourceURL)
+	}
 	data.MCP = mcp
 	return nil
+}
+
+// warnUnreconstructibleSkills 逐条提示没有来源的技能：这类条目会被导出，但
+// sm import 会明确拒绝而不是静默跳过，所以导出时就告知后果与离线搬运方式。
+func warnUnreconstructibleSkills(skills map[string][]registry.ItemDetail) {
+	categories := make([]string, 0, len(skills))
+	for category := range skills {
+		categories = append(categories, category)
+	}
+	sort.Strings(categories)
+	for _, category := range categories {
+		for _, s := range skills[category] {
+			if s.SourceURL != "" {
+				continue
+			}
+			fmt.Fprintf(os.Stderr, "warning: skill %s/%s has no source metadata; `sm import` will refuse it. "+
+				"Re-add it with `sm add <source>`, or move the files offline with `sm sync export <bundle> -s %s --apply`.\n",
+				category, s.Name, s.Name)
+		}
+	}
+}
+
+// tokenQueryKeys 是 URL 查询串里常见的凭证参数名（GitLab/GitHub 等）。
+var tokenQueryKeys = []string{"access_token", "token", "private_token", "auth", "x-access-token"}
+
+// 移除来源 URL 里的用户信息与常见 token 查询参数，避免把凭证写进可分享的
+// 导出文件。本地路径与 scp 形态（git@host:path）不含凭证，原样返回。
+func redactSourceCredentials(source string) string {
+	if source == "" {
+		return ""
+	}
+	u, err := url.Parse(source)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return stripURLCredentialsText(source)
+	}
+	changed := false
+	if u.User != nil {
+		u.User = nil
+		changed = true
+	}
+	if q := u.Query(); len(q) > 0 {
+		dirty := false
+		for _, key := range tokenQueryKeys {
+			if q.Has(key) {
+				q.Del(key)
+				dirty = true
+			}
+		}
+		if dirty {
+			u.RawQuery = q.Encode()
+			changed = true
+		}
+	}
+	if !changed {
+		return source
+	}
+	return u.String()
+}
+
+// stripURLCredentialsText 处理 url.Parse 拒绝的畸形 URL（例如密码含 { } 等
+// 非法字符）：按 "scheme://userinfo@host" 的文本形态去掉 userinfo。
+func stripURLCredentialsText(source string) string {
+	schemeEnd := strings.Index(source, "://")
+	if schemeEnd < 0 {
+		return source
+	}
+	rest := source[schemeEnd+3:]
+	at := strings.Index(rest, "@")
+	if at < 0 {
+		return source
+	}
+	// userinfo 不能跨路径分隔符，否则 @ 属于路径而非凭证。
+	if slash := strings.Index(rest, "/"); slash >= 0 && slash < at {
+		return source
+	}
+	return source[:schemeEnd+3] + rest[at+1:]
 }
 
 // exportProfiles 导出全部 profiles。
