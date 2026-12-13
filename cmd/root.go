@@ -16,7 +16,7 @@ var (
 	RegistryDir string
 	DataDir     string
 	ProfilesDir string
-	Version     = "0.3.1-dev"
+	Version     = "v0.5.0"
 )
 
 var rootCmd = &cobra.Command{
