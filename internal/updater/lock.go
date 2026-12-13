@@ -41,6 +41,10 @@ func RefreshProjectLock(projectDir string, targets []OriginTarget) LockResult {
 		if !ok {
 			continue // 非 project Direct Install，跳过
 		}
+		if entry == nil {
+			errs = append(errs, fmt.Errorf("invalid null lock entry for %s", t.Name))
+			continue
+		}
 		hash, err := lockfile.ComputeHash(t.SkillDir)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("rehashing %s for lockfile: %w", t.Name, err))

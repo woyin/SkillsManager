@@ -112,7 +112,10 @@ func initSchema(db *sql.DB) error {
 		mcp          TEXT,
 		installed_at DATETIME DEFAULT CURRENT_TIMESTAMP
 	);
-	CREATE TABLE IF NOT EXISTS projects (
+	CREATE TABLE IF NOT EXISTS uninstalled_paths (
+ path TEXT PRIMARY KEY, through_id INTEGER NOT NULL
+ );
+ CREATE TABLE IF NOT EXISTS projects (
 		path           TEXT PRIMARY KEY,
 		profile        TEXT,
 		extra_skills   TEXT,
@@ -139,6 +142,16 @@ func (d *DB) RecordInstallation(projectPath, profile string, skills, mcp []strin
 		"INSERT INTO installations (project_path, profile, skills, mcp) VALUES (?, ?, ?, ?)",
 		projectPath, profile, string(skillsJSON), string(mcpJSON),
 	)
+	return err
+}
+
+// RecordUninstall leaves installation history intact. A later install has a higher id.
+func (d *DB) RecordUninstall(path string) error {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+	_, err = d.db.Exec(`INSERT OR REPLACE INTO uninstalled_paths(path,through_id) SELECT ?,COALESCE(MAX(id),0) FROM installations`, abs)
 	return err
 }
 

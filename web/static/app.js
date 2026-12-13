@@ -348,8 +348,8 @@ function renderPlanPreview(plan) {
     const statusBadge = plan.bootstrap
         ? '<span class="badge badge-warning">bootstrap</span>'
         : plan.check
-            ? '<span class="badge badge-ok">satisfied</span>'
-            : '<span class="badge badge-error">needs action</span>';
+            ? '<span class="badge badge-ok">required skills present</span>'
+            : '<span class="badge badge-error">required skills missing</span>';
     const bl = plan.baseline || {};
     const baselineDesc = plan.bootstrap
         ? 'No explicit target yet (choose with --profile or --skill in CLI)'
@@ -360,22 +360,33 @@ function renderPlanPreview(plan) {
         ].filter(Boolean).join(' · ') || '(empty curated baseline)';
 
     const proposals = plan.proposals || [];
-    let proposalsHTML = '<p class="muted">No proposals.</p>';
-    if (proposals.length > 0) {
-        proposalsHTML = '<table><tr><th>Action</th><th>Agent</th><th>Skill</th><th>Ownership</th><th>Reason</th></tr>';
+    let proposalsHTML = '<p class="muted">No installed or expected project skills to compare.</p>';
+    if (plan.bootstrap) {
+        proposalsHTML = '<p class="muted">Set an explicit target to compare installed and expected skills.</p>';
+    } else if (proposals.length > 0) {
+        proposalsHTML = `<table>
+            <thead><tr>
+                <th scope="col">Skill</th><th scope="col">Agent</th><th scope="col">Action</th>
+                <th scope="col">Actual</th><th scope="col">Expected after apply</th><th scope="col">Reason</th>
+            </tr></thead><tbody>`;
         proposals.forEach(pr => {
-            const ownerLabel = pr.action === 'remove'
-                ? (pr.owned ? '<span class="badge badge-ok">owned</span>' : '<span class="badge badge-warning">cleanup candidate</span>')
-                : '-';
+            const add = pr.action === 'add';
+            const remove = pr.action === 'remove' && pr.owned;
+            const cleanup = pr.action === 'remove' && !pr.owned;
+            const action = add ? 'Add' : remove ? 'Remove' : 'Keep';
+            const badge = add ? 'badge-action-add' : remove ? 'badge-action-remove' : 'badge-action-leave';
+            const risk = cleanup ? '<span class="badge badge-warning">Manual cleanup candidate</span> ' : '';
+            const ownership = remove ? '<span class="badge badge-ok">Owned link</span> ' : '';
             proposalsHTML += `<tr>
-                <td><span class="badge badge-action-${escapeHTML(pr.action)}">${escapeHTML(pr.action.toUpperCase())}</span></td>
-                <td>${escapeHTML(pr.agent)}</td>
-                <td>${escapeHTML(pr.skill)}</td>
-                <td>${ownerLabel}</td>
-                <td>${escapeHTML(pr.reason)}</td>
+                <th scope="row">${escapeHTML(pr.skill)}</th>
+                <td>${escapeHTML(pr.agent || 'Project-wide')}</td>
+                <td><span class="badge ${badge}">${action}</span></td>
+                <td>${add ? 'Missing' : 'Installed'}</td>
+                <td>${remove ? 'Absent' : 'Installed'}</td>
+                <td>${risk}${ownership}${escapeHTML(pr.reason)}</td>
             </tr>`;
         });
-        proposalsHTML += '</table>';
+        proposalsHTML += '</tbody></table>';
     }
 
     const warningsHTML = (plan.warnings || []).length > 0
@@ -391,6 +402,7 @@ function renderPlanPreview(plan) {
             <p class="muted"><strong>Project:</strong> ${escapeHTML(plan.project)} · <strong>Agents:</strong> ${escapeHTML((plan.agents || []).join(', ') || '-')}</p>
             <p class="muted"><strong>Baseline:</strong> ${escapeHTML(baselineDesc)}</p>
             ${warningsHTML}
+            <h4>Skill differences</h4>
             ${proposalsHTML}
             <p class="readonly-hint">Read-only preview. Run <code>sm plan --apply</code> in your terminal to apply changes.</p>
         </div>

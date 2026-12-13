@@ -84,12 +84,20 @@ func runPlanCommand() error {
 	}
 
 	switch {
-	case planJSON:
-		return renderPlanJSON(plan)
-	case planCheck:
-		return evaluatePlanCheck(plan, projectDir)
+	case planCheck && planApply:
+		return fmt.Errorf("--check and --apply cannot be combined")
 	case planApply:
 		return applyPlan(plan, projectDir)
+	case planJSON:
+		if err := renderPlanJSON(plan); err != nil {
+			return err
+		}
+		if planCheck && !plan.CheckOK {
+			return fmt.Errorf("curation plan not satisfied for %s", projectDir)
+		}
+		return nil
+	case planCheck:
+		return evaluatePlanCheck(plan, projectDir)
 	default:
 		return renderPlanHuman(plan)
 	}
@@ -344,6 +352,9 @@ func bootstrapEffectiveSkills(profileName string, skills []string) ([]string, er
 
 func reportApplyResult(plan *curation.Plan, result *curation.ApplyResult, projectDir string) error {
 	out := planOut
+	if planJSON {
+		return json.NewEncoder(out).Encode(map[string]any{"project": projectDir, "applied": true, "added": append([]string{}, result.Added...), "removed": append([]string{}, result.Removed...)})
+	}
 	fmt.Fprintf(out, "✓ Applied curation plan to %s\n", projectDir)
 	if len(result.Removed) > 0 {
 		fmt.Fprintln(out, "  Removed:")

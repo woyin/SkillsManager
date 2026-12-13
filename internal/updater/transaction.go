@@ -33,6 +33,8 @@ type Target struct {
 // staged tree. Validate runs against the staged tree; any error aborts the
 // transaction before an existing destination is touched.
 type Hooks struct {
+	// Copy optionally replaces the normal source filters for complete snapshots.
+	Copy     func(src, dst string) error
 	Prepare  func(Target, string) error
 	Validate func(Target, string) error
 }
@@ -128,7 +130,11 @@ func (tx *transaction) stage() error {
 		// MkdirTemp has already reserved a unique, empty directory. CopyDir
 		// supports an existing destination, so copying directly into it avoids
 		// a remove-and-recreate cycle for every updated Registry original.
-		if err := fsutil.CopyDir(target.SourceDir, staged); err != nil {
+		copyTree := tx.hooks.Copy
+		if copyTree == nil {
+			copyTree = fsutil.CopyDir
+		}
+		if err := copyTree(target.SourceDir, staged); err != nil {
 			os.RemoveAll(staged)
 			return fmt.Errorf("stage %q: %w", target.Name, err)
 		}
@@ -181,9 +187,10 @@ func (tx *transaction) rollback() error {
 				errs = append(errs, fmt.Sprintf("remove new %q: %v", entry.target.Name, err))
 			}
 		}
+		entry.moved = false
 		if entry.hadDest {
 			if err := os.Rename(entry.backup, entry.target.Destination); err != nil {
-				errs = append(errs, fmt.Sprintf("restore %q: %v", entry.target.Name, err))
+				errs = append(errs, fmt.Sprintf("restore %q from %q: %v", entry.target.Name, entry.backup, err))
 			} else {
 				entry.backup = ""
 			}
@@ -200,7 +207,8 @@ func (tx *transaction) cleanup() {
 		if entry.staged != "" {
 			_ = os.RemoveAll(entry.staged)
 		}
-		if entry.backup != "" {
+		// Only a committed transaction may discard a saved original.
+		if entry.backup != "" && entry.moved {
 			_ = os.RemoveAll(entry.backup)
 		}
 	}

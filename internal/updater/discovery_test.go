@@ -102,7 +102,7 @@ func TestDiscoverInstalledTargetsClassifiesInstalledEntries(t *testing.T) {
 	originSkill := filepath.Join(registryDir, "skills", "global", "origin-skill")
 	discWriteSkill(t, originSkill, "origin-skill")
 	discWriteOrigin(t, originSkill, OriginMetadata{
-		Source: "https://example.com/repo", Ref: "main", RelPath: "skills/origin-skill", Commit: "abc123", UpdatedAt: updatedAt,
+		Source: "https://example.com/repo", Ref: "", RelPath: "skills/origin-skill", Commit: "abc123", UpdatedAt: updatedAt,
 	})
 
 	copySkill := filepath.Join(registryDir, "skills", "global", "copy-skill")
@@ -159,6 +159,27 @@ func TestDiscoverInstalledTargetsClassifiesInstalledEntries(t *testing.T) {
 	}
 	if targets.Empty() {
 		t.Fatal("Empty() = true, want false")
+	}
+}
+
+func TestLegacyRefAndMissingNamesAcrossScopes(t *testing.T) {
+	root := discTempRoot(t)
+	opts := Options{RegistryDir: filepath.Join(root, "registry"), DataDir: filepath.Join(root, "data")}
+	src := filepath.Join(opts.RegistryDir, "skills/global/demo")
+	discWriteSkill(t, src, "demo")
+	discWriteOrigin(t, src, OriginMetadata{Source: "https://example.com/demo", Ref: "main"})
+	project := filepath.Join(root, "project")
+	discLinkAll(t, project, "demo", src)
+	names := []string{"demo", "missing"}
+	named, err := DiscoverRegistryTargets(opts, names)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope, _ := DiscoverInstalledTargets(DiscoverOptions{Options: opts, Names: names, ProjectDir: project, IncludeProject: true})
+	for _, d := range []DiscoveredTargets{named, scope} {
+		if len(d.Skipped) != 1 || d.Skipped[0].Class != "pinned" || len(d.Failures) != 1 || len(d.Origins) > 0 {
+			t.Fatalf("unexpected classification: %+v", d)
+		}
 	}
 }
 

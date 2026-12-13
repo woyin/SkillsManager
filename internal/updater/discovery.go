@@ -10,6 +10,8 @@
 package updater
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,6 +46,7 @@ type DiscoveredOrigin struct {
 	Name     string
 	SkillDir string
 	Metadata OriginMetadata
+	Origin   registry.SkillOrigin
 }
 
 // DiscoveredWellKnownSkill 是锁文件指向 Well-Known Source 的已装技能。
@@ -54,6 +57,9 @@ type DiscoveredWellKnownSkill struct {
 
 // DiscoveredTargets 是发现结果的四类目标，顺序与去重规则由发现流程决定。
 type DiscoveredTargets struct {
+	ProjectLinks    map[string]bool // Resolved Registry targets of project links, excluding copies and global installs.
+	Skipped         []SkippedTarget
+	Failures        []error
 	GitRepos        []string
 	Origins         []DiscoveredOrigin
 	WellKnownSkills []DiscoveredWellKnownSkill
@@ -63,7 +69,7 @@ type DiscoveredTargets struct {
 // Empty 报告是否没有任何已发现的目标（含孤儿）。
 func (t DiscoveredTargets) Empty() bool {
 	return len(t.GitRepos) == 0 && len(t.Origins) == 0 &&
-		len(t.WellKnownSkills) == 0 && len(t.Orphans) == 0
+		len(t.WellKnownSkills) == 0 && len(t.Orphans) == 0 && len(t.Skipped) == 0 && len(t.Failures) == 0
 }
 
 // discoverer 持有一次发现过程的累积状态。
@@ -73,6 +79,7 @@ type discoverer struct {
 	diagnostics []Diagnostic
 	seenRepo    map[string]bool
 	seenOrigin  map[string]bool // skillDir / orphan key
+	matched     map[string]bool
 }
 
 // DiscoverInstalledTargets 扫描已安装技能，收集 git 仓库、origin-backed
@@ -80,22 +87,29 @@ type discoverer struct {
 // IncludeGlobal 决定；ProjectDir 为空时项目 scope 不生效（保留旧行为）。
 func DiscoverInstalledTargets(opts DiscoverOptions) (DiscoveredTargets, []Diagnostic) {
 	d := &discoverer{
-		opts:       opts,
+		opts: opts, targets: DiscoveredTargets{ProjectLinks: map[string]bool{}},
 		seenRepo:   map[string]bool{},
 		seenOrigin: map[string]bool{},
+		matched:    map[string]bool{},
 	}
 	for _, t := range tool.AllTools() {
 		if opts.IncludeProject && opts.ProjectDir != "" {
 			if dir := tool.GetProjectSkillDir(t, opts.ProjectDir); dir != "" {
-				d.collectDir(dir)
+				d.collectDir(dir, true)
 			}
 		}
 		if opts.IncludeGlobal {
-			d.collectDir(tool.GetGlobalSkillDir(t))
+			d.collectDir(tool.GetGlobalSkillDir(t), false)
 		}
 	}
 	if opts.IncludeProject && opts.ProjectDir != "" {
-		d.collectWellKnown()
+		d.collectLockedTargets()
+	}
+	for _, name := range opts.Names {
+		if key := strings.ToLower(name); !d.matched[key] {
+			d.targets.Failures = append(d.targets.Failures, fmt.Errorf("skill %q not found in the selected install scope", name))
+			d.matched[key] = true
+		}
 	}
 	return d.targets, d.diagnostics
 }
@@ -108,7 +122,7 @@ func (d *discoverer) diagnose(op, path string, err error) {
 // collectDir 扫描某个 agent 技能目录，把其中每个已装技能归类写回结果。
 // names 非空时只收集指定技能名。目录不存在是常态（该工具未安装技能），
 // 只有真正不可读的目录才记诊断；两种情形都不中断发现。
-func (d *discoverer) collectDir(dir string) {
+func (d *discoverer) collectDir(dir string, project bool) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if !os.IsNotExist(err) {
@@ -118,96 +132,146 @@ func (d *discoverer) collectDir(dir string) {
 	}
 	nameSet := map[string]bool{}
 	for _, n := range d.opts.Names {
-		nameSet[n] = true
+		nameSet[strings.ToLower(n)] = true
 	}
 	for _, e := range entries {
-		if len(nameSet) > 0 && !nameSet[e.Name()] {
+		if len(nameSet) > 0 && !nameSet[strings.ToLower(e.Name())] {
 			continue
 		}
-		d.classifyDirEntry(e.Name(), filepath.Join(dir, e.Name()))
+		d.classifyDirEntry(e.Name(), filepath.Join(dir, e.Name()), project)
 	}
 }
 
-// classifyDirEntry 判定单个已装条目的更新目标并归类。
-// 决策顺序：symlink 跟到目标 → 否则 copy 安装查 registry 同名 →
-// 找最近 git 仓库 → 否则读 legacy origin → 否则 orphan。
-func (d *discoverer) classifyDirEntry(name, link string) {
-	reg := registry.New(d.opts.RegistryDir)
+// SkippedTarget identifies a healthy original that does not track updates.
+type SkippedTarget struct {
+	Name  string
+	Class registry.UpdateClass
+}
 
-	contentPath, ok := d.resolveContentRoot(link, name, reg)
-	if !ok {
+// DiscoverRegistryTargets selects all originals, or resolves each requested name
+// independently so resolution failures do not prevent other skills from updating.
+func DiscoverRegistryTargets(opts Options, names []string) (DiscoveredTargets, error) {
+	d := &discoverer{opts: DiscoverOptions{Options: opts}, seenRepo: map[string]bool{}, seenOrigin: map[string]bool{}}
+	reg := registry.New(opts.RegistryDir)
+	if len(names) == 0 {
+		originals, err := reg.ListAllOriginals()
+		if err != nil {
+			return d.targets, fmt.Errorf("listing registry originals: %w", err)
+		}
+		for _, original := range originals {
+			d.classifyContent(original.Name, original.Path, reg, opts.RegistryDir)
+		}
+		return d.targets, nil
+	}
+	seenNames := map[string]bool{}
+	for _, name := range names {
+		if seenNames[strings.ToLower(name)] {
+			continue
+		}
+		seenNames[strings.ToLower(name)] = true
+		if !filepath.IsLocal(name) || filepath.Base(name) != name || name == "." {
+			d.targets.Failures = append(d.targets.Failures, fmt.Errorf("invalid skill name %q", name))
+			continue
+		}
+		resolved, err := reg.ResolveUniqueSkill(name)
+		if err != nil {
+			d.targets.Failures = append(d.targets.Failures, err)
+			continue
+		}
+		d.classifyContent(name, resolved.Path, reg, opts.RegistryDir)
+	}
+	return d.targets, nil
+}
+
+func (d *discoverer) classifyDirEntry(name, link string, project bool) {
+	reg := registry.New(d.opts.RegistryDir)
+	cacheRoot := filepath.Join(d.opts.DataDir, "sources")
+	if symlink.IsSymlink(link) {
+		if !symlink.PointInside(link, d.opts.RegistryDir) && !symlink.PointInside(link, cacheRoot) {
+			return
+		}
+		d.matched[strings.ToLower(name)] = true
+		target, err := filepath.EvalSymlinks(link)
+		if err != nil {
+			d.diagnose("eval-symlink", link, err)
+			d.addOrphan(name, name)
+			return
+		}
+		if project {
+			d.targets.ProjectLinks[target] = true
+		}
+		d.classifyContent(name, target, reg, d.opts.RegistryDir, cacheRoot)
 		return
 	}
+	if info, err := os.Stat(link); err != nil || !info.IsDir() {
+		return
+	}
+	resolved, err := reg.ResolveUniqueSkill(name)
+	if err != nil {
+		var conflict *registry.NameConflictError
+		if errors.As(err, &conflict) {
+			d.matched[strings.ToLower(name)] = true
+			d.targets.Failures = append(d.targets.Failures, err)
+			return
+		}
+		// An unmanaged directory is outside scope. A copy with provenance
+		// identifies a managed install even when its original is missing.
+		if _, err := os.Lstat(filepath.Join(link, registry.OriginFile)); err == nil {
+			d.matched[strings.ToLower(name)] = true
+			d.addOrphan(name, name)
+		}
+		return
+	}
+	d.matched[strings.ToLower(name)] = true
+	d.classifyContent(name, resolved.Path, reg, d.opts.RegistryDir)
+}
 
-	if repo := NearestGitRepo(contentPath, d.opts.RegistryDir, filepath.Join(d.opts.DataDir, "sources")); repo != "" {
+// classifyContent uses explicit provenance first and supports older originals
+// and cache links backed directly by a Git checkout.
+func (d *discoverer) classifyContent(name, path string, reg *registry.Registry, roots ...string) {
+	if d.seenOrigin[path] {
+		return
+	}
+	d.seenOrigin[path] = true
+	if PathInside(path, d.opts.RegistryDir) {
+		read := reg.ReadOrigin(path)
+		if read.Valid {
+			switch read.Class {
+			case registry.ClassPinned, registry.ClassSnapshot:
+				d.targets.Skipped = append(d.targets.Skipped, SkippedTarget{Name: name, Class: read.Class})
+				return
+			case registry.ClassTracking:
+				if read.Origin.SourceKind == registry.SourceGit {
+					meta, _ := ReadOriginMetadata(path)
+					d.targets.Origins = append(d.targets.Origins, DiscoveredOrigin{Name: name, SkillDir: path, Metadata: meta, Origin: read.Origin})
+					return
+				}
+			}
+		}
+		if read.HasFile {
+			d.targets.Orphans = append(d.targets.Orphans, name)
+			return
+		}
+	}
+	if repo := NearestGitRepo(path, roots...); repo != "" {
 		if !d.seenRepo[repo] {
 			d.seenRepo[repo] = true
 			d.targets.GitRepos = append(d.targets.GitRepos, repo)
 		}
 		return
 	}
-
-	d.classifyOrigin(name, contentPath, reg)
-}
-
-// resolveContentRoot 返回条目对应的“内容根”路径（symlink 目标或 registry
-// 同名目录）；条目既非受管 symlink 也无 registry 原件时返回 ok=false。
-func (d *discoverer) resolveContentRoot(link, name string, reg *registry.Registry) (string, bool) {
-	if symlink.IsSymlink(link) {
-		if !symlink.PointInside(link, d.opts.RegistryDir) && !symlink.PointInside(link, filepath.Join(d.opts.DataDir, "sources")) {
-			return "", false
-		}
-		target, err := filepath.EvalSymlinks(link)
-		if err != nil {
-			d.diagnose("eval-symlink", link, err)
-			return "", false
-		}
-		return target, true
-	}
-	// 非 symlink：可能是 --copy 安装；尝试 registry 同名。
-	if regPath, _ := reg.FindSkillDir(name); regPath != "" {
-		return regPath, true
-	}
-	return "", false
-}
-
-// classifyOrigin 按 legacy origin 归属内容根：带 .sm-origin.json 则记为
-// origin 目标，否则记 orphan（均按路径去重）。
-func (d *discoverer) classifyOrigin(name, contentPath string, reg *registry.Registry) {
-	regPath := contentPath
-	if !PathInside(regPath, d.opts.RegistryDir) {
-		p, _ := reg.FindSkillDir(name)
-		if p == "" {
-			// 已装在 agent 目录，但 registry 无对应原件。
-			d.addOrphan(name, name)
-			return
-		}
-		regPath = p
-	}
-	if meta, ok := ReadOriginMetadata(regPath); ok {
-		if d.seenOrigin[regPath] {
-			return
-		}
-		d.seenOrigin[regPath] = true
-		d.targets.Origins = append(d.targets.Origins, DiscoveredOrigin{Name: name, SkillDir: regPath, Metadata: meta})
-		return
-	}
-	// registry 有目录但无 git、无 origin。
-	d.addOrphan(name, regPath)
-}
-
-// addOrphan 按 key 去重后追加 orphan 记录（orphan 列表本身记录技能名）。
-func (d *discoverer) addOrphan(name, key string) {
-	if d.seenOrigin[key] {
-		return
-	}
-	d.seenOrigin[key] = true
 	d.targets.Orphans = append(d.targets.Orphans, name)
 }
 
-// collectWellKnown 从项目锁文件读取 Well-Known Source 技能，并把同名孤儿
-// 从孤儿列表移除（它们能通过重拉 endpoint 更新）。
-func (d *discoverer) collectWellKnown() {
+func (d *discoverer) addOrphan(name, key string) {
+	if !d.seenOrigin[key] {
+		d.seenOrigin[key] = true
+		d.targets.Orphans = append(d.targets.Orphans, name)
+	}
+}
+
+// collectLockedTargets includes explicit Eve subagents and Well-Known endpoints.
+func (d *discoverer) collectLockedTargets() {
 	lock, err := lockfile.NewManager(d.opts.ProjectDir).Load()
 	if err != nil {
 		d.diagnose("read-lockfile", d.opts.ProjectDir, err)
@@ -219,21 +283,37 @@ func (d *discoverer) collectWellKnown() {
 	}
 	wellKnownNames := make(map[string]bool)
 	for name, entry := range lock.Skills {
-		if entry.SourceType != "well-known" || entry.SourceURL == "" {
-			continue
-		}
 		if len(selected) > 0 && !selected[strings.ToLower(name)] {
 			continue
 		}
+		if entry == nil || !filepath.IsLocal(name) || filepath.Base(name) != name || name == "." {
+			d.targets.Failures = append(d.targets.Failures, fmt.Errorf("invalid lock entry %q", name))
+			continue
+		}
+		for _, sub := range entry.Subagents {
+			if sub == "" || sub == "root" || sub == "." {
+				continue
+			}
+			if !filepath.IsLocal(sub) || filepath.Base(sub) != sub {
+				d.targets.Failures = append(d.targets.Failures, fmt.Errorf("invalid subagent %q", sub))
+				continue
+			}
+			p := filepath.Join(d.opts.ProjectDir, "agent", "subagents", sub, "skills", name)
+			d.classifyDirEntry(name, p, true)
+		}
+		if entry.SourceType != "well-known" || entry.SourceURL == "" {
+			continue
+		}
 		d.targets.WellKnownSkills = append(d.targets.WellKnownSkills, DiscoveredWellKnownSkill{Name: name, Source: entry.SourceURL})
-		wellKnownNames[name] = true
+		wellKnownNames[strings.ToLower(name)] = true
+		d.matched[strings.ToLower(name)] = true
 	}
 	if len(wellKnownNames) == 0 {
 		return
 	}
 	filtered := d.targets.Orphans[:0]
 	for _, name := range d.targets.Orphans {
-		if !wellKnownNames[name] {
+		if !wellKnownNames[strings.ToLower(name)] {
 			filtered = append(filtered, name)
 		}
 	}

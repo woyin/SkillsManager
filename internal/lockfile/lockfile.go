@@ -165,7 +165,11 @@ func (l *LocalLock) SortedNames() []string {
 
 // ComputeHash 计算目录下所有文件内容的 SHA-256，返回十六进制摘要。
 // 跳过 .git 目录。按相对路径排序后逐文件哈希，保证内容稳定。
-func ComputeHash(dir string) (string, error) {
+func ComputeHash(dir string) (string, error) { return computeHash(dir, "") }
+
+// ComputeSourceHash excludes the root provenance file added after direct installs.
+func ComputeSourceHash(dir string) (string, error) { return computeHash(dir, ".sm-origin.json") }
+func computeHash(dir, exclude string) (string, error) {
 	h := sha256.New()
 
 	var paths []string
@@ -183,7 +187,9 @@ func ComputeHash(dir string) (string, error) {
 		if err != nil {
 			return err
 		}
-		paths = append(paths, rel)
+		if rel != exclude {
+			paths = append(paths, rel)
+		}
 		return nil
 	})
 	if err != nil {

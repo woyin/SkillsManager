@@ -203,12 +203,12 @@ func TestListDefaultShowsRegistry(t *testing.T) {
 	}
 
 	out.Reset()
-	rootCmd.SetArgs([]string{"list", "--registry"})
+	rootCmd.SetArgs([]string{"list", "--registry", RegistryDir})
 	if err := rootCmd.Execute(); err != nil {
 		t.Fatal(err)
 	}
-	if out.String() != inventory || !strings.Contains(stderr.String(), "--registry is deprecated") {
-		t.Fatalf("registry alias: stdout=%q stderr=%q", out.String(), stderr.String())
+	if out.String() != inventory || stderr.Len() != 0 {
+		t.Fatalf("registry path: stdout=%q stderr=%q", out.String(), stderr.String())
 	}
 }
 

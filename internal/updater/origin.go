@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/woyin/skills-manager/internal/history"
 	"github.com/woyin/skills-manager/internal/registry"
 	"github.com/woyin/skills-manager/internal/sourcecache"
 )
@@ -233,11 +234,17 @@ func RewriteOriginTargets(cacheDir string, targets []OriginTarget, opts Options)
 			if rel == "" {
 				return fmt.Errorf("staging path %q is outside registry", staged)
 			}
-			if info.beforeHadErr {
-				return nil
-			}
-			if reg.LintSkill(rel).HasErrors() {
+			if !info.beforeHadErr && reg.LintSkill(rel).HasErrors() {
 				return fmt.Errorf("updated skill %s failed validation", info.name)
+			}
+			if opts.DataDir != "" {
+				if _, err := os.Lstat(filepath.Join(target.Destination, "SKILL.md")); err == nil {
+					if _, err = history.Save(opts.DataDir, info.name, target.Destination); err != nil {
+						return fmt.Errorf("save history for %s: %w", info.name, err)
+					}
+				} else if !os.IsNotExist(err) {
+					return err
+				}
 			}
 			return nil
 		},

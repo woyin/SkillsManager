@@ -143,6 +143,24 @@ func TestApplyCommitFailureRollsBackEarlierDestination(t *testing.T) {
 	}
 }
 
+func TestRollbackPreservesUnrestoredOriginal(t *testing.T) {
+	dir := t.TempDir()
+	old := writeTree(t, dir, "saved", "original")
+	dest := writeTree(t, dir, "blocked", "other")
+	tx := transaction{staged: []stagedTarget{{target: Target{Name: "demo", Destination: dest}, hadDest: true, backup: old}}}
+	err := tx.rollback()
+	if err == nil {
+		t.Fatal("expected a directory conflict")
+	}
+	tx.cleanup()
+	if got := readSkill(t, old); got != "original" {
+		t.Fatal(got)
+	}
+	if !strings.Contains(err.Error(), old) {
+		t.Fatal("rollback error lacks recovery path", err)
+	}
+}
+
 func TestApplyRejectsOverlappingDestinations(t *testing.T) {
 	root := t.TempDir()
 	source := writeTree(t, root, "source", "content")

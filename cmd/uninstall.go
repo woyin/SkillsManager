@@ -27,12 +27,13 @@ var (
 )
 
 type uninstallOptions struct {
-	homeDir     string
-	agents      []string
-	skills      []string
-	projectOnly bool
-	globalOnly  bool
-	projectDir  string
+	homeDir       string
+	agents        []string
+	skills        []string
+	projectOnly   bool
+	globalOnly    bool
+	projectDir    string
+	recordRemoval func(string) error
 }
 
 var uninstallCmd = &cobra.Command{
@@ -61,7 +62,20 @@ Use --all -y to remove every SkillsManager symlink in the selected scope.`,
 			return fmt.Errorf("use only one of --project or --global")
 		}
 
-		removed, err := removeInstalledSymlinks(uninstallOptions{
+		var recordRemoval func(string) error
+		if !uninstallGlobal {
+			if _, statErr := os.Stat(dbPath()); statErr == nil {
+				database, err := openDB()
+				if err != nil {
+					return err
+				}
+				defer database.Close()
+				recordRemoval = database.RecordUninstall
+			} else if !os.IsNotExist(statErr) {
+				return statErr
+			}
+		}
+		removed, err := removeInstalledSymlinks(uninstallOptions{recordRemoval: recordRemoval,
 			homeDir:     home.Dir(),
 			agents:      uninstallAgents,
 			skills:      uninstallSkills,
@@ -110,7 +124,7 @@ func removeInstalledSymlinks(opts uninstallOptions) (int, error) {
 			}
 		}
 		for _, dir := range dirs {
-			n, err := removeSymlinksInDir(dir, opts, scanProject)
+			n, err := removeSymlinksInDir(dir, opts, scanProject && dir == tool.GetProjectSkillDir(t, opts.projectDir))
 			removed += n
 			if err != nil {
 				return removed, err
@@ -166,6 +180,11 @@ func removeSymlinksInDir(dir string, opts uninstallOptions, cleanLockfile bool) 
 		fmt.Printf("  Removed: %s\n", linkPath)
 		if cleanLockfile {
 			cleanLockfileEntry(opts.projectDir, entry.Name())
+			if opts.recordRemoval != nil {
+				if err := opts.recordRemoval(linkPath); err != nil {
+					return removed + 1, fmt.Errorf("recording removed link: %w", err)
+				}
+			}
 		}
 		removed++
 	}

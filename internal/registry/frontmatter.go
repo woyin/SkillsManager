@@ -144,6 +144,11 @@ func ParseFrontmatterDescription(skillMDPath string) string {
 	return parseSkillFrontmatter(skillMDPath).Description
 }
 
+// DeclaredSkillName returns the explicit frontmatter name, if present.
+func DeclaredSkillName(data []byte) string {
+	return strings.TrimSpace(parseFrontmatterBytes(data).Name)
+}
+
 // ParseFrontmatterFromBytes 从原始字节中抽取 description。
 // 导出，使 cmd/find 能共享同一份解析器实现。
 func ParseFrontmatterFromBytes(data []byte) string {

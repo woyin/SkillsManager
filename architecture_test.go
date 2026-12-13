@@ -31,7 +31,7 @@ func TestProductionImportBoundaries(t *testing.T) {
 					return err
 				}
 				fromRegistry := filepath.Dir(path) == filepath.Join("internal", "registry")
-				if importPath == module+"cmd" || strings.HasPrefix(importPath, module+"cmd/") ||
+				if importPath == "github.com/spf13/cobra" || importPath == module+"cmd" || strings.HasPrefix(importPath, module+"cmd/") ||
 					fromRegistry && importPath == module+"internal/tool" {
 					t.Errorf("%s: forbidden dependency on %s", positions.Position(spec.Pos()), importPath)
 				}

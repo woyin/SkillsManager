@@ -127,7 +127,7 @@ func isolateCmdGlobals(t *testing.T) {
 	prevRmAll, prevRmYes, prevRmIsMCP := rmAll, rmYes, rmIsMCP
 	prevRmAgents, prevRmSkills := rmAgents, rmSkills
 	prevUpdateGlobal, prevUpdateProject, prevUpdateDir := updateGlobal, updateProject, updateDir
-	prevUpdateYes, prevUpdateRegistry, prevUpdateInPlace := updateYes, updateRegistry, updateInPlace
+	prevUpdateYes, prevUpdateInPlace := updateYes, updateInPlace
 
 	cmds := []*cobra.Command{rootCmd, planCmd, installCmd, listCmd, rmCmd, statusCmd, updateCmd}
 	streams := make([]rootStreams, 0, len(cmds))
@@ -156,7 +156,7 @@ func isolateCmdGlobals(t *testing.T) {
 		rmAll, rmYes, rmIsMCP = prevRmAll, prevRmYes, prevRmIsMCP
 		rmAgents, rmSkills = prevRmAgents, prevRmSkills
 		updateGlobal, updateProject, updateDir = prevUpdateGlobal, prevUpdateProject, prevUpdateDir
-		updateYes, updateRegistry, updateInPlace = prevUpdateYes, prevUpdateRegistry, prevUpdateInPlace
+		updateYes, updateInPlace = prevUpdateYes, prevUpdateInPlace
 	})
 }
 

@@ -334,8 +334,8 @@ func TestUpdateSpecificSkillsReportsMissingAndOrphanedEntries(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(orphan, "SKILL.md"), []byte("---\nname: orphan\ndescription: orphan update test\n---\n# Orphan\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := updateSpecificSkills([]string{"orphan", "missing"}); err != nil {
-		t.Fatalf("updateSpecificSkills: %v", err)
+	if err := updateSpecificSkills([]string{"orphan", "missing"}); err == nil || !strings.Contains(err.Error(), "2 error") {
+		t.Fatalf("expected two failures, got %v", err)
 	}
 }
 
@@ -763,8 +763,8 @@ func TestUpdateInPlaceMissingCacheDoesNotClone(t *testing.T) {
 	os.WriteFile(filepath.Join(copyEntity, "SKILL.md"), []byte("# x"), 0644)
 	writeSkillOrigin(copyEntity, skillOrigin{Source: "file:///nonexistent/remote", RelPath: "omega"})
 
-	if err := updateInPlaceInstalls(projectDir); err != nil {
-		t.Fatalf("updateInPlaceInstalls should not return error (reports inline): %v", err)
+	if err := updateInPlaceInstalls(projectDir); err == nil || !strings.Contains(err.Error(), "missing cache") {
+		t.Fatalf("missing cache must fail without cloning: %v", err)
 	}
 	// 内容应保持不变（未被刷新，也未被 clone 覆盖）。
 	body, _ := os.ReadFile(filepath.Join(copyEntity, "SKILL.md"))

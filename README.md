@@ -486,7 +486,7 @@ makes the exit code non-zero.
 - `--in-place` — Refresh project Copy Install entities in place from their origin (no Registry change)
 - `--dir <path>` — Project root for installed-skill scan (default: current directory)
 - `-y, --yes` — Skip prompts
-- `--registry` — Deprecated alias for the default (entire Registry) behavior
+- `--registry <dir>` selects a Registry directory. Use `sm update` for the entire default Registry.
 
 ### `sm check`
 
@@ -545,7 +545,7 @@ sm list --mcp
 - `--json` — Output as JSON
 - `--mcp` — MCP only (registry view)
 - `--skills` — Skills only
-- `--registry` — Deprecated alias for the default Registry view
+- `--registry <dir>` selects a Registry directory. Use `sm list` for the default view.
 
 ### `sm profile`
 
@@ -572,6 +572,44 @@ sm profile delete my-profile
 **Flags (create):**
 - `--skills` — Comma-separated list of skills
 - `--mcp` — Comma-separated list of MCP servers
+
+### Preview, drift and version recovery
+
+```bash
+sm status --json
+sm plan --check --json
+sm plan --apply --json
+sm diff --dir . --check --json
+sm update --dry-run --json
+sm update demo --json
+sm history demo --json
+sm rollback demo <id>
+sm rollback demo <id> --apply
+sm backup --name before-update --json
+sm restore before-update --dry-run --json
+```
+
+`plan --check` exits nonzero for an unsatisfied target. `plan --apply --json` **executes** the plan and prints the result. Combining `--check` with `--apply` is an error. The dashboard's Projects tab compares current and expected states in a read-only view.
+
+`diff` checks project lock entries, managed installations in `.sm.json` and recorded installation paths. It prefers a locked hash and otherwise compares with the current Registry original. `--check` exits nonzero for changed, missing, broken or unverifiable entries. Untracked manual installations are outside its scope. Project uninstalls retire earlier installation records for the same path until it is installed again. Older databases cannot identify intentional removals made before this upgrade.
+
+`update --dry-run` lists local targets without fetching. Actual updates support JSON counts for updates, skips and errors. Missing names, damaged provenance and refresh failures exit nonzero. Pinned versions and local snapshots are healthy skips. Drop the former boolean `--registry` alias from scripts or pass a directory.
+
+Before refreshing Git-origin Registry originals, sm saves versions in `history/` under the data directory. Rollback previews by default and snapshots the current version before applying. Links follow the restored original. Copies and project locks remain unchanged. New snapshots track empty directories, executable bits and resolvable relative links within the skill. Older IDs remain readable. Use Git history for direct Git checkouts. History is independent of backup rotation and consumes disk space.
+
+Backups use SQLite online snapshots, including committed WAL data. Successful writes replace same-name archives. Restore overlays archived files, retains extra files and attempts rollback on write errors. Close other writers before restoring. If SQLite confirms corruption, restore validates the replacement and retains the damaged database under `corrupt-*` in the data directory. A nonempty WAL or rollback journal blocks this recovery. Backup rejects symbolic links and special files.
+
+### Offline transfers
+
+```bash
+sm sync export team.json --profile team --skill demo
+sm sync export team.json --profile team --skill demo --apply
+# Transfer the file to the destination device
+sm sync import team.json --json
+sm sync import team.json --apply
+```
+
+Both commands preview by default. The JSON bundle (up to 64 MiB encoded) includes selected profiles, their referenced skills and explicitly selected skills. It contains skill file bytes. Exchange bundles only with trusted devices. MCP entries are name references. Local source paths become snapshot identifiers. Databases, history and agent directories stay on the source device. Import keeps identical entries and rejects conflicts. Deploy with `sm install --profile team` in the destination project.
 
 ### `sm backup` / `sm restore`
 

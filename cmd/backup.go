@@ -4,6 +4,7 @@
 package cmd
 
 import (
+	"encoding/json"
 	"fmt"
 
 	"github.com/spf13/cobra"
@@ -28,14 +29,22 @@ Backups include the database, registry, and profiles.`,
 			return fmt.Errorf("backup failed: %w", err)
 		}
 
-		fmt.Printf("✓ Backup created: %s\n", path)
+		asJSON, _ := cmd.Flags().GetBool("json")
+		if !asJSON {
+			fmt.Printf("✓ Backup created: %s\n", path)
+		}
 
 		// Rotate if requested
 		if backupRotate > 0 {
 			if err := m.Rotate(backupRotate); err != nil {
 				return fmt.Errorf("rotation failed: %w", err)
 			}
-			fmt.Printf("✓ Rotated to %d backups\n", backupRotate)
+			if !asJSON {
+				fmt.Printf("✓ Rotated to %d backups\n", backupRotate)
+			}
+		}
+		if asJSON {
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{"path": path})
 		}
 
 		return nil
@@ -46,5 +55,6 @@ func init() {
 	backupCmd.Flags().StringVar(&backupName, "name", "", "Custom backup name (default: auto-generated)")
 	backupCmd.Flags().IntVar(&backupRotate, "rotate", 0, "Keep only N most recent backups (0 = no rotation)")
 
+	backupCmd.Flags().Bool("json", false, "Print JSON result")
 	rootCmd.AddCommand(backupCmd)
 }

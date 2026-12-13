@@ -4,6 +4,7 @@
 package cmd
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -38,23 +39,24 @@ Also prints aivo status when installed.`,
 		if err != nil {
 			return err
 		}
-		return writeProjectStatus(os.Stdout, projectDir)
+		asJSON, _ := cmd.Flags().GetBool("json")
+		return renderStatus(cmd.OutOrStdout(), projectDir, asJSON)
 	},
 }
 
 type skillIssue struct {
-	kind string // broken | orphan
-	name string
-	path string
-	hint string
+	Kind string `json:"kind"` // broken | orphan
+	Name string `json:"name"`
+	Path string `json:"path"`
+	Hint string `json:"hint"`
 }
 
 type installedEntry struct {
-	agent string
-	scope string // project | global
-	name  string
-	kind  string // symlink | copy | broken
-	path  string
+	Agent string `json:"agent"`
+	Scope string `json:"scope"` // project | global
+	Name  string `json:"name"`
+	Kind  string `json:"kind"` // symlink | copy | broken
+	Path  string `json:"path"`
 }
 
 // statusCollector 汇总一次 status 扫描的全部产物：按 scope 分桶的安装项、
@@ -89,7 +91,7 @@ func (c *statusCollector) scan(t tool.Tool, scope, dir string) {
 			continue
 		}
 
-		ent := installedEntry{agent: t.Name, scope: scope, name: e.Name(), path: linkPath}
+		ent := installedEntry{Agent: t.Name, Scope: scope, Name: e.Name(), Path: linkPath}
 		c.classifyEntry(&ent, e.Name(), linkPath, info)
 		if scope == "project" {
 			c.project = append(c.project, ent)
@@ -106,7 +108,7 @@ func (c *statusCollector) classifyEntry(ent *installedEntry, name, linkPath stri
 		c.classifySymlink(ent, name, linkPath)
 		return
 	}
-	ent.kind = "copy"
+	ent.Kind = "copy"
 	// copy install: check registry same name for orphan
 	if regPath, _ := registry.New(RegistryDir).FindSkillDir(name); regPath != "" && isOrphanSkillPath(regPath) {
 		c.reportOrphan(name, regPath)
@@ -118,14 +120,14 @@ func (c *statusCollector) classifyEntry(ent *installedEntry, name, linkPath stri
 func (c *statusCollector) classifySymlink(ent *installedEntry, name, linkPath string) {
 	// broken if target missing
 	if _, err := os.Stat(linkPath); err != nil {
-		ent.kind = "broken"
+		ent.Kind = "broken"
 		c.issues = append(c.issues, skillIssue{
-			kind: "broken", name: name, path: linkPath,
-			hint: "remove with: sm uninstall -s " + name,
+			Kind: "broken", Name: name, Path: linkPath,
+			Hint: "remove with: sm uninstall -s " + name,
 		})
 		return
 	}
-	ent.kind = "symlink"
+	ent.Kind = "symlink"
 	// orphan if registry target has no git and no origin
 	if !symlink.PointInside(linkPath, RegistryDir) {
 		return
@@ -144,31 +146,36 @@ func (c *statusCollector) reportOrphan(name, path string) {
 	}
 	c.seenOrphan[name] = true
 	c.issues = append(c.issues, skillIssue{
-		kind: "orphan", name: name, path: path,
-		hint: "reinstall from source to enable update: sm install <source> -s " + name,
+		Kind: "orphan", Name: name, Path: path,
+		Hint: "reinstall from source to enable update: sm install <source> -s " + name,
 	})
 }
 
 func writeProjectStatus(out io.Writer, projectDir string) error {
+	return renderStatus(out, projectDir, false)
+}
+func renderStatus(out io.Writer, projectDir string, asJSON bool) error {
 	pm := project.NewManager(projectDir)
 	config, err := pm.Load()
 	if err != nil {
 		return fmt.Errorf("loading project config: %w", err)
 	}
 
-	fmt.Fprintf(out, "Project: %s\n", projectDir)
-	if config.Profile != "" {
-		fmt.Fprintf(out, "Profile: %s\n", config.Profile)
-	} else {
-		fmt.Fprintln(out, "Profile: (none)")
-	}
-	if len(config.Skills) > 0 {
-		fmt.Fprintf(out, "Extra skills (.sm.json): %v\n", config.Skills)
-	}
-	if len(config.MCP) > 0 {
-		fmt.Fprintf(out, "Extra MCP (.sm.json): %v\n", config.MCP)
-	}
+	if !asJSON {
+		fmt.Fprintf(out, "Project: %s\n", projectDir)
+		if config.Profile != "" {
+			fmt.Fprintf(out, "Profile: %s\n", config.Profile)
+		} else {
+			fmt.Fprintln(out, "Profile: (none)")
+		}
+		if len(config.Skills) > 0 {
+			fmt.Fprintf(out, "Extra skills (.sm.json): %v\n", config.Skills)
+		}
+		if len(config.MCP) > 0 {
+			fmt.Fprintf(out, "Extra MCP (.sm.json): %v\n", config.MCP)
+		}
 
+	}
 	// Prefer detected agents for readability; fall back to all tools if none.
 	agents := detectAgents()
 	if len(agents) == 0 {
@@ -185,6 +192,9 @@ func writeProjectStatus(out io.Writer, projectDir string) error {
 		}
 	}
 
+	if asJSON {
+		return json.NewEncoder(out).Encode(map[string]any{"project": projectDir, "profile": config.Profile, "skills": append([]string{}, config.Skills...), "mcp": append([]string{}, config.MCP...), "installed": append(append([]installedEntry{}, c.project...), c.global...), "issues": append([]skillIssue{}, c.issues...)})
+	}
 	writeInstalledTables(out, c)
 	writeStatusIssues(out, c.issues)
 
@@ -211,13 +221,13 @@ func writeInstalledTables(out io.Writer, c *statusCollector) {
 		fmt.Fprintln(w, "(none)\t\t")
 	} else {
 		sort.Slice(c.project, func(i, j int) bool {
-			if c.project[i].agent != c.project[j].agent {
-				return c.project[i].agent < c.project[j].agent
+			if c.project[i].Agent != c.project[j].Agent {
+				return c.project[i].Agent < c.project[j].Agent
 			}
-			return c.project[i].name < c.project[j].name
+			return c.project[i].Name < c.project[j].Name
 		})
 		for _, e := range c.project {
-			fmt.Fprintf(w, "%s\t%s\t%s\n", e.agent, e.name, e.kind)
+			fmt.Fprintf(w, "%s\t%s\t%s\n", e.Agent, e.Name, e.Kind)
 		}
 	}
 
@@ -227,7 +237,7 @@ func writeInstalledTables(out io.Writer, c *statusCollector) {
 	fmt.Fprintln(w, "-----\t-----")
 	globalCounts := map[string]int{}
 	for _, e := range c.global {
-		globalCounts[e.agent]++
+		globalCounts[e.Agent]++
 	}
 	if len(globalCounts) == 0 {
 		fmt.Fprintln(w, "(none)\t")
@@ -254,9 +264,9 @@ func writeStatusIssues(out io.Writer, issues []skillIssue) {
 	}
 	fmt.Fprintf(out, "Issues: %d\n", len(issues))
 	for _, iss := range issues {
-		fmt.Fprintf(out, "  [%s] %s (%s)\n", iss.kind, iss.name, iss.path)
-		if iss.hint != "" {
-			fmt.Fprintf(out, "         → %s\n", iss.hint)
+		fmt.Fprintf(out, "  [%s] %s (%s)\n", iss.Kind, iss.Name, iss.Path)
+		if iss.Hint != "" {
+			fmt.Fprintf(out, "         → %s\n", iss.Hint)
 		}
 	}
 }
@@ -312,6 +322,7 @@ func formatTokenCount(n int64) string {
 }
 
 func init() {
+	statusCmd.Flags().Bool("json", false, "Output machine-readable project health")
 	statusCmd.Flags().StringVar(&statusDir, "dir", "", "Project directory (default: current dir)")
 	rootCmd.AddCommand(statusCmd)
 }

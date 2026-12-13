@@ -66,13 +66,13 @@ Registry 身份是 frontmatter `name` 且全局唯一（ADR 0010）。旧 Regist
 - 裸 `sm list` 现在显示 Registry 清单；`sm list --installed` 才列出
   Installed Skills（可配合 `--project` / `--global` / `--agent` / `--dir` /
   `--json`）。
-- `--registry` 保留为弃用别名（打印 deprecation warning）。
+- 已移除布尔别名。`--registry <目录>` 统一指定注册表路径。
 - `--mcp` 仍为 Registry 视图。
 
 ### `sm update`：裸命令刷新整个 Registry（ADR 0008）
 
-- `sm update` 现在刷新**整个 Registry** 中所有可更新原件；`--registry` 是
-  弃用别名。
+- `sm update` 刷新整个 Registry 中所有可更新原件。省略旧布尔别名，或用 `--registry <目录>` 选择其他注册表。
+- 按名或按安装范围更新时，名称未找到或来源损坏会返回非零退出码。可用 `sm update --dry-run --json` 先检查目标。
 - `sm update foo bar` 更新指定 Registry Skills。
 - `sm update --project [--dir PATH]` / `--global`：更新安装引用的 Registry
   Skills（可并集）。

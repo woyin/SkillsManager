@@ -8,6 +8,7 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -55,108 +56,76 @@ func (m *Manager) backupsDir() string {
 
 // Backup 创建一份新备份；name 为空时按时间戳自动生成。
 // 返回归档绝对路径。
-func (m *Manager) Backup(name string) (string, error) {
+func (m *Manager) Backup(name string) (string, error) { return m.backup(name, false) }
+
+func (m *Manager) backup(name string, allowMissingRoots bool) (string, error) {
 	if err := os.MkdirAll(m.backupsDir(), 0755); err != nil {
 		return "", fmt.Errorf("creating backups directory: %w", err)
 	}
 
 	if name == "" {
-		name = fmt.Sprintf("backup-%s", time.Now().Format("20060102-150405"))
+		name = timestampName("backup")
 	}
-
+	if filepath.Base(name) != name || strings.ContainsAny(name, `/\`) || name == "." || name == ".." {
+		return "", fmt.Errorf("invalid backup name %q", name)
+	}
 	archivePath := filepath.Join(m.backupsDir(), name+".tar.gz")
-
-	file, err := os.Create(archivePath)
+	file, err := os.CreateTemp(m.backupsDir(), ".backup-*")
 	if err != nil {
-		return "", fmt.Errorf("creating archive file: %w", err)
+		return "", err
 	}
-	defer file.Close()
-
+	defer os.Remove(file.Name())
 	gw := gzip.NewWriter(file)
-	defer gw.Close()
-
 	tw := tar.NewWriter(gw)
-	defer tw.Close()
-
-	// 写入元数据。
-	meta := metadata{
-		Name:      name,
-		Timestamp: time.Now(),
-		Version:   "1.0",
+	// Publish only after every layer has flushed successfully.
+	err = errors.Join(m.writeArchive(tw, name, allowMissingRoots), tw.Close(), gw.Close(), file.Sync(), file.Close())
+	if err != nil {
+		return "", err
 	}
-	if err := addJSONToTar(tw, "metadata.json", meta); err != nil {
-		return "", fmt.Errorf("adding metadata: %w", err)
+	if err = os.Rename(file.Name(), archivePath); err != nil {
+		return "", err
 	}
-
-	// 写入数据库（若存在）。
-	dbPath := filepath.Join(m.dataDir, "sm.db")
-	if _, err := os.Stat(dbPath); err == nil {
-		if err := addFileToTar(tw, "data/sm.db", dbPath); err != nil {
-			return "", fmt.Errorf("adding database: %w", err)
-		}
-	}
-
-	// 写入注册表与 profiles。
-	if err := addDirToTar(tw, "registry", m.registryDir); err != nil {
-		return "", fmt.Errorf("adding registry: %w", err)
-	}
-	if err := addDirToTar(tw, "profiles", m.profilesDir); err != nil {
-		return "", fmt.Errorf("adding profiles: %w", err)
-	}
-
 	return archivePath, nil
 }
 
-// Restore 从 archivePath 还原。
-// 还原前会自动创建一份 pre-restore 备份，以防误覆盖。
-func (m *Manager) Restore(archivePath string) error {
-	// 先做一份还原前备份。
-	preRestoreName := fmt.Sprintf("pre-restore-%s", time.Now().Format("20060102-150405"))
-	if _, err := m.Backup(preRestoreName); err != nil {
-		return fmt.Errorf("creating pre-restore backup: %w", err)
+func timestampName(prefix string) string {
+	return prefix + "-" + time.Now().Format("20060102-150405.000000000")
+}
+func (m *Manager) writeArchive(tw *tar.Writer, name string, allowMissingRoots bool) error {
+	if err := addJSONToTar(tw, "metadata.json", metadata{Name: name, Timestamp: time.Now(), Version: "1.0"}); err != nil {
+		return err
 	}
-
-	file, err := os.Open(archivePath)
-	if err != nil {
-		return fmt.Errorf("opening archive: %w", err)
-	}
-	defer file.Close()
-
-	gr, err := gzip.NewReader(file)
-	if err != nil {
-		return fmt.Errorf("creating gzip reader: %w", err)
-	}
-	defer gr.Close()
-
-	tr := tar.NewReader(gr)
-
-	for {
-		header, err := tr.Next()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return fmt.Errorf("reading tar: %w", err)
-		}
-
-		// 根据条目名前缀决定落盘位置。
-		targetPath, ok, err := m.resolveTargetPath(header.Name)
+	dbPath := filepath.Join(m.dataDir, "sm.db")
+	if _, err := os.Stat(dbPath); err == nil {
+		dir, err := os.MkdirTemp("", "sm-db-*")
 		if err != nil {
 			return err
 		}
-		if !ok {
-			continue
+		defer os.RemoveAll(dir)
+		snapshot := filepath.Join(dir, "sm.db")
+		if err = copyDatabase(dbPath, snapshot); err != nil {
+			if corruptDatabase(err) {
+				return fmt.Errorf("snapshot database: %w: %w", errIntegrity, err)
+			}
+			return fmt.Errorf("snapshot database: %w", err)
 		}
-		if err := os.MkdirAll(filepath.Dir(targetPath), 0755); err != nil {
-			return fmt.Errorf("creating directory: %w", err)
+		if err = addFileToTar(tw, "data/sm.db", snapshot); err != nil {
+			return err
 		}
-
-		// 解出文件，保留 tar 头中的权限位。
-		if err := extractFile(tr, targetPath, header); err != nil {
-			return fmt.Errorf("extracting file %s: %w", header.Name, err)
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	for _, root := range []struct{ prefix, path string }{{"registry", m.registryDir}, {"profiles", m.profilesDir}} {
+		// An absent root has nothing to preserve before first restore. A file disappearing during the walk is still an error.
+		if allowMissingRoots {
+			if _, err := os.Lstat(root.path); os.IsNotExist(err) {
+				continue
+			}
+		}
+		if err := addDirToTar(tw, root.prefix, root.path); err != nil {
+			return fmt.Errorf("adding %s: %w", root.prefix, err)
 		}
 	}
-
 	return nil
 }
 
@@ -169,7 +138,7 @@ func (m *Manager) resolveTargetPath(name string) (string, bool, error) {
 	switch {
 	case normalized == "metadata.json":
 		return "", false, nil
-	case strings.HasPrefix(normalized, "data/"):
+	case normalized == "data/sm.db":
 		targetPath, baseDir = filepath.Join(m.dataDir, filepath.FromSlash(strings.TrimPrefix(normalized, "data/"))), m.dataDir
 	case strings.HasPrefix(normalized, "registry/"):
 		targetPath, baseDir = filepath.Join(m.registryDir, filepath.FromSlash(strings.TrimPrefix(normalized, "registry/"))), m.registryDir
@@ -297,6 +266,9 @@ func addDirToTar(tw *tar.Writer, prefix, dir string) error {
 		if d.IsDir() {
 			return nil
 		}
+		if !d.Type().IsRegular() {
+			return fmt.Errorf("unsupported backup entry: %s", path)
+		}
 
 		relPath, err := filepath.Rel(dir, path)
 		if err != nil {
@@ -357,20 +329,7 @@ func addJSONToTar(tw *tar.Writer, name string, v any) error {
 	return err
 }
 
-// extractFile 把 tr 中的当前条目写到 targetPath，保留 header 的权限位。
-func extractFile(tr *tar.Reader, targetPath string, header *tar.Header) error {
-	file, err := os.OpenFile(targetPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, header.FileInfo().Mode())
-	if err != nil {
-		return err
-	}
-	defer file.Close()
-
-	_, err = io.Copy(file, tr)
-	return err
-}
-
 func isSubPath(target, base string) bool {
-	ct := filepath.Clean(target)
-	cb := filepath.Clean(base) + string(filepath.Separator)
-	return strings.HasPrefix(ct, cb)
+	rel, err := filepath.Rel(base, target)
+	return err == nil && rel != "." && filepath.IsLocal(rel)
 }

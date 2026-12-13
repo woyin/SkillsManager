@@ -30,3 +30,5 @@ Thumbs.db
 
 # External skill lock files (not managed by this CLI)
 skills-lock.json
+
+.pi/

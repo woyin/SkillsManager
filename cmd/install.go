@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -650,6 +651,9 @@ func ensureSkillsInRegistry(skills []registry.DiscoveredSkill, originSource, ori
 // installSkillsToAgents installs discovered skills into each target agent's skill dir.
 // 流程：发现 → 选择 → 写入 registry 原件 → symlink/copy 到 agent 目录。
 func installSkillsToAgents(source string, agentNames, skillNames []string, copyMode bool, project bool, projectDir string) error {
+	return installSkillsWithOutput(os.Stdout, source, agentNames, skillNames, copyMode, project, projectDir)
+}
+func installSkillsWithOutput(out io.Writer, source string, agentNames, skillNames []string, copyMode, project bool, projectDir string) error {
 	targetTools, err := resolveInstallTargets(agentNames)
 	if err != nil {
 		return err
@@ -694,17 +698,17 @@ func installSkillsToAgents(source string, agentNames, skillNames []string, copyM
 	// where universal agents collapse onto a single canonical skills dir.
 	jobs = lifecycle.DedupeJobs(jobs)
 
-	installed, installedAgents := printInstallOutcomes(jobs, lifecycle.ApplyJobs(jobs, lifecycle.InstallOptions{CopyMode: copyMode}))
+	installed, installedAgents := printInstallOutcomes(out, jobs, lifecycle.ApplyJobs(jobs, lifecycle.InstallOptions{CopyMode: copyMode}))
 
-	fmt.Printf("\n✓ Installed %d skill(s) to %d agent(s)", installed, len(installedAgents))
+	fmt.Fprintf(out, "\n✓ Installed %d skill(s) to %d agent(s)", installed, len(installedAgents))
 	if project {
-		fmt.Printf(" [project: %s]", projectDir)
+		fmt.Fprintf(out, " [project: %s]", projectDir)
 		// Project-scope Direct Install: write skills-lock.json for reproducibility.
 		writeProjectLock(source, sourceRoot, skillsToInstall, projectDir)
 	} else {
-		fmt.Print(" [global]")
+		fmt.Fprint(out, " [global]")
 	}
-	fmt.Println()
+	fmt.Fprintln(out)
 	return nil
 }
 
@@ -754,7 +758,7 @@ func containsToolName(tools []tool.Tool, name string) bool {
 
 // printInstallOutcomes 按任务顺序输出既有 warning 与 ✓ 行，返回成功任务数与
 // 命中的 agent 名称集合；overlap 错误保留“跳过”文案。
-func printInstallOutcomes(jobs []lifecycle.InstallJob, result lifecycle.InstallResult) (int, map[string]bool) {
+func printInstallOutcomes(out io.Writer, jobs []lifecycle.InstallJob, result lifecycle.InstallResult) (int, map[string]bool) {
 	failed := make(map[string]error, len(result.Failures))
 	for _, f := range result.Failures {
 		failed[f.Job.Dest] = f.Err
@@ -778,7 +782,7 @@ func printInstallOutcomes(jobs []lifecycle.InstallJob, result lifecycle.InstallR
 		if !installed[job.Dest] {
 			continue
 		}
-		fmt.Printf("  ✓ %s → %s\n", job.SkillName, job.Dest)
+		fmt.Fprintf(out, "  ✓ %s → %s\n", job.SkillName, job.Dest)
 		installedCount++
 		agents[job.ToolName] = true
 	}

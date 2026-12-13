@@ -1,6 +1,6 @@
 // cmd/list.go 实现 `sm list`：默认显示个人 Registry 清单（ADR 0015）；
 // --installed 列出 Installed Skills，并支持 --global/--project/--agent/--dir
-// 过滤安装位置。--registry 是默认 Registry 视图的弃用别名。
+// 过滤安装位置。
 
 package cmd
 
@@ -28,9 +28,9 @@ var (
 	listAgents     []string
 	listProject    bool   // --project: 仅扫项目级目录
 	listDir        string // --dir: 项目根
-	listRegistry   bool   // --registry: 弃用 alias，等价于默认（Registry 视图）
-	listInstalled  bool   // --installed: 列出已安装技能（翻转后的新显式 flag）
-	listJSON       bool   // --json: 输出 JSON 格式
+
+	listInstalled bool // --installed: 列出已安装技能（翻转后的新显式 flag）
+	listJSON      bool // --json: 输出 JSON 格式
 )
 
 var listCmd = &cobra.Command{
@@ -42,7 +42,7 @@ Use --installed to list Installed Skills (what agents can load in agent dirs).
 
 --installed composes with --project, --global, --agent, and --dir filters.
 Use --mcp to show only MCP definitions (Registry view).
---registry is a deprecated alias for the default Registry view.
+Omit the former boolean --registry alias. --registry now requires a directory.
 
 Default agents for --installed are those detected on PATH (or all tools if none).
 
@@ -72,10 +72,6 @@ Examples:
   sm list --installed --json
 `,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		// --registry 现为弃用 alias（默认即 Registry 视图）。
-		if listRegistry {
-			fmt.Fprintln(cmd.ErrOrStderr(), "warning: --registry is deprecated; the default view is now the Registry inventory")
-		}
 		// 默认 = Registry 视图；--installed 切到 Installed Skills。
 		// --mcp 隐式走 Registry 视图（MCP 只存在于 registry）。
 		if !listInstalled {
@@ -702,7 +698,7 @@ func init() {
 	listCmd.Flags().BoolVar(&listProject, "project", false,
 		"List only project-level installed skills (./<agent>/skills)")
 	listCmd.Flags().StringVar(&listDir, "dir", "", "Project root (default: current dir)")
-	listCmd.Flags().BoolVar(&listRegistry, "registry", false, "Deprecated alias for the default Registry view")
+
 	listCmd.Flags().BoolVar(&listJSON, "json", false, "Output as JSON")
 
 	rootCmd.AddCommand(listCmd)

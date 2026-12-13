@@ -17,10 +17,11 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # filesystem 相关包：Linux 与 macOS 共用同一份 8 包 race 清单。
+  # filesystem 相关包：Linux 与 macOS 共用同一份 race 清单。
   FS_PACKAGES: >-
     ./internal/installer ./internal/curation ./internal/updater ./internal/health
     ./internal/lifecycle ./internal/project ./internal/lockfile ./internal/fsutil
+    ./internal/backup ./internal/drift ./internal/history ./internal/portable
 
 jobs:
   linux:
@@ -36,6 +37,9 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+
+      - name: Web plan preview
+        run: node --test web/plan_preview.test.cjs
 
       - name: go vet
         run: go vet ./...
@@ -62,6 +66,9 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+
+      - name: Web plan preview
+        run: node --test web/plan_preview.test.cjs
 
       - name: go vet
         run: go vet ./...

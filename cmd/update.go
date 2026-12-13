@@ -5,6 +5,7 @@
 package cmd
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -21,13 +22,32 @@ import (
 )
 
 var (
-	updateGlobal   bool
-	updateProject  bool
-	updateYes      bool
-	updateDir      string // --dir: 项目根（默认 cwd）；扫已安装
-	updateRegistry bool   // --registry: 更新整个 registry（旧默认）
-	updateInPlace  bool   // --in-place: 就地刷新项目内 Copy Install 实体，不动 registry
+	updateJSON, updatePreview bool
+	updateGlobal              bool
+	updateProject             bool
+	updateYes                 bool
+	updateDir                 string // --dir: 项目根（默认 cwd）；扫已安装
+
+	updateInPlace bool // --in-place: 就地刷新项目内 Copy Install 实体，不动 registry
 )
+
+func updateLog() *os.File {
+	if updateJSON {
+		return os.Stderr
+	}
+	return os.Stdout
+}
+func finishCopyUpdate(updated, failed, missing, links, withoutOrigin int) error {
+	if updateJSON {
+		if err := json.NewEncoder(os.Stdout).Encode(updateSummary{Updated: updated, Skipped: links + withoutOrigin, Errors: failed + missing}); err != nil {
+			return err
+		}
+	}
+	if failed+missing > 0 {
+		return fmt.Errorf("copy refresh: %d failed, %d missing cache", failed, missing)
+	}
+	return nil
+}
 
 var updateCmd = &cobra.Command{
 	Use:     "update [skills...]",
@@ -53,16 +73,15 @@ originals while other sources continue, and any failure makes the exit nonzero.
                                    own origin in place (no Registry change; Link
                                    Installs are no-ops; missing cache → run sm update)
 
-The former --registry flag is a deprecated alias for the bare default.
+Omit the former boolean --registry alias. --registry now requires a directory.
 Non-interactive: sm update -y
 `,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		// --registry 现为弃用 alias（默认即整个 Registry）。
-		if updateRegistry {
-			fmt.Fprintln(cmd.ErrOrStderr(), "warning: --registry is deprecated; the default now refreshes the entire Registry")
-		}
 		// --in-place：就地刷新项目内 Copy Install 实体（独立路径，不走 registry 刷新）。
 		if updateInPlace {
+			if len(args) > 0 || updateGlobal {
+				return fmt.Errorf("--in-place refreshes all project copies and cannot be combined with names or --global")
+			}
 			dir := updateDir
 			if dir == "" {
 				wd, err := os.Getwd()
@@ -73,7 +92,7 @@ Non-interactive: sm update -y
 			}
 			return updateInPlaceInstalls(dir)
 		}
-		// 默认 + --registry alias + 无 scope flags：刷新整个 Registry。
+		// 无范围参数时刷新整个 Registry。
 		// named skills：按名过滤整个 Registry。
 		// --project/--global：按已安装 scope 过滤。
 		if updateProject || updateGlobal {
@@ -97,64 +116,14 @@ Non-interactive: sm update -y
 	},
 }
 
-// 更新注册表中所有 git 管理的条目（并发 git pull）。
-// --global/--project 可限定范围。
+func updateAllSkills() error { return updateSpecificSkills(nil) }
 
-func updateAllSkills() error {
-	reg := registry.New(RegistryDir)
-	originals, err := reg.ListAllOriginals()
+func updateSpecificSkills(names []string) error {
+	d, err := updater.DiscoverRegistryTargets(originOptions(), names)
 	if err != nil {
-		return fmt.Errorf("listing registry originals: %w", err)
+		return err
 	}
-	var summary updateSummary
-	type srcKey struct{ source, ref string }
-	groups := map[srcKey][]registry.RegistryOriginal{}
-	for _, o := range originals {
-		switch o.Class {
-		case registry.ClassPinned:
-			fmt.Printf("SKIPPED: %s (pinned)\n", o.Name)
-			summary.Skipped++
-		case registry.ClassSnapshot:
-			fmt.Printf("SKIPPED: %s (snapshot)\n", o.Name)
-			summary.Skipped++
-		case registry.ClassOrphan:
-			fmt.Fprintf(os.Stderr, "ERROR: %s (orphan: no valid provenance)\n", o.Name)
-			summary.Errors++
-		case registry.ClassTracking:
-			k := srcKey{o.Origin.Source, o.Origin.Ref}
-			groups[k] = append(groups[k], o)
-		}
-	}
-	for k, group := range groups {
-		_ = k
-		u, s, e := refreshRegistryGroup(group)
-		summary.Updated += u
-		summary.Skipped += s
-		summary.Errors += e
-	}
-	fmt.Printf("\nSummary: %d updated, %d pinned/skipped, %d errors\n", summary.Updated, summary.Skipped, summary.Errors)
-	if summary.Errors > 0 {
-		return fmt.Errorf("%d error(s) during registry update", summary.Errors)
-	}
-	return nil
-}
-
-// refreshRegistryGroup 刷新一组同 Source 的 tracking originals。
-func refreshRegistryGroup(group []registry.RegistryOriginal) (updated, skipped, errors int) {
-	if len(group) == 0 {
-		return 0, 0, 0
-	}
-	first := group[0]
-	targets := make([]updater.OriginTarget, 0, len(group))
-	for _, o := range group {
-		targets = append(targets, updater.OriginTarget{Name: o.Name, SkillDir: o.Path, Origin: o.Origin})
-	}
-	return refreshOriginGroup(updater.OriginGroup{
-		Source:  first.Origin.Source,
-		Ref:     first.Origin.Ref,
-		RefKind: first.Origin.RefKind,
-		Targets: targets,
-	})
+	return updateCollectedTargets(toInstalledUpdateTargets(d), "")
 }
 
 // updateProjectSources 只更新 projectDir 下已安装技能反查到的 registry 源。
@@ -202,6 +171,9 @@ func updateInstalledSourcesFiltered(projectDir string, names []string, includePr
 //   - originSkills：copy 入库但带 .sm-origin.json 的 registry 技能（需拉 cache 再回写）
 //   - orphans：既无 .git 也无 origin 的已装技能名（update 无法刷新，仅提示）
 type installedUpdateTargets struct {
+	projectLinks    map[string]bool
+	skipped         []updater.SkippedTarget
+	failures        []error
 	gitRepos        []string
 	originSkills    []originSkillTarget
 	wellKnownSkills []wellKnownSkillTarget
@@ -234,7 +206,17 @@ func pullSourceList(sources []string) error {
 // 保证锁文件与刷新后的内容一致。
 func updateCollectedTargets(targets installedUpdateTargets, projectDir string) error {
 	var summary updateSummary
-
+	if updatePreview {
+		return previewUpdate(targets)
+	}
+	for _, skip := range targets.skipped {
+		fmt.Fprintf(updateLog(), "SKIPPED: %s (%s)\n", skip.Name, skip.Class)
+		summary.Skipped++
+	}
+	for _, failure := range targets.failures {
+		fmt.Fprintln(os.Stderr, "ERROR:", failure)
+		summary.Errors++
+	}
 	summary.add(updateGitTargets(targets.gitRepos))
 
 	// origin-backed skills：按 Source+Ref 分组 → 刷新 cache → 回写 registry。
@@ -242,13 +224,25 @@ func updateCollectedTargets(targets installedUpdateTargets, projectDir string) e
 	// update 拉取新内容后锁文件哈希过期。
 	if len(targets.originSkills) > 0 {
 		groups := updater.GroupOriginTargets(toOriginTargets(targets.originSkills))
-		fmt.Printf("Refreshing %d origin-backed skill group(s)\n", len(groups))
+		fmt.Fprintf(updateLog(), "Refreshing %d origin-backed skill group(s)\n", len(groups))
+		var refreshed []updater.OriginTarget
 		for _, g := range groups {
 			u, s, e := refreshOriginGroup(g)
 			summary.addCounts(u, s, e)
+			if e == 0 && u > 0 {
+				for _, target := range g.Targets {
+					if targets.projectLinks[target.SkillDir] {
+						refreshed = append(refreshed, target)
+					}
+				}
+			}
 		}
-		if projectDir != "" {
-			refreshProjectLockAfterUpdate(projectDir, targets.originSkills)
+		if projectDir != "" && len(refreshed) > 0 {
+			res := updater.RefreshProjectLock(projectDir, refreshed)
+			reportLockRefresh(res)
+			if res.Err != nil {
+				summary.Errors++
+			}
 		}
 	}
 
@@ -261,16 +255,21 @@ func updateCollectedTargets(targets installedUpdateTargets, projectDir string) e
 	// orphan：无法更新，提示重装以写入 origin。
 	if len(targets.orphans) > 0 {
 		warnOrphans(targets.orphans)
-		summary.Skipped += len(targets.orphans)
+		summary.Errors += len(targets.orphans)
 	}
 
+	if updateJSON {
+		if err := json.NewEncoder(os.Stdout).Encode(summary); err != nil {
+			return err
+		}
+	}
 	if targets.empty() {
-		fmt.Println("No installed skills with updatable sources found; nothing to update")
-		fmt.Println("  Tip: sm update refreshes the entire Registry by default")
+		fmt.Fprintln(updateLog(), "No installed skills with updatable sources found; nothing to update")
+		fmt.Fprintln(updateLog(), "  Tip: sm update refreshes the entire Registry by default")
 		return nil
 	}
 
-	fmt.Printf("\nSummary: %d updated, %d pinned/skipped, %d errors\n", summary.Updated, summary.Skipped, summary.Errors)
+	fmt.Fprintf(updateLog(), "\nSummary: %d updated, %d pinned/skipped, %d errors\n", summary.Updated, summary.Skipped, summary.Errors)
 	if summary.Errors > 0 {
 		return fmt.Errorf("%d error(s) during update", summary.Errors)
 	}
@@ -287,7 +286,7 @@ func updateGitTargets(gitRepos []string) updateSummary {
 	for _, src := range gitRepos {
 		repos = append(repos, namedRepo{path: src, label: src, skillRel: skillRelFromPath(RegistryDir, src)})
 	}
-	fmt.Printf("Updating %d git source(s)\n", len(repos))
+	fmt.Fprintf(updateLog(), "Updating %d git source(s)\n", len(repos))
 	for _, r := range pullReposConcurrently(repos) {
 		switch {
 		case r.skipped:
@@ -305,15 +304,15 @@ func updateGitTargets(gitRepos []string) updateSummary {
 func updateWellKnownTargets(skills []wellKnownSkillTarget, projectDir string) updateSummary {
 	var summary updateSummary
 	groups := groupWellKnownSkills(skills)
-	fmt.Printf("Refreshing %d Well-Known Source group(s)\n", len(groups))
+	fmt.Fprintf(updateLog(), "Refreshing %d Well-Known Source group(s)\n", len(groups))
 	for source, names := range groups {
-		fmt.Printf("Updating Well-Known Source %s ... ", source)
-		if err := installSkillsToAgents(source, nil, names, false, true, projectDir); err != nil {
-			fmt.Printf("ERROR: %v\n", err)
+		fmt.Fprintf(updateLog(), "Updating Well-Known Source %s ... ", source)
+		if err := installSkillsWithOutput(updateLog(), source, nil, names, false, true, projectDir); err != nil {
+			fmt.Fprintf(updateLog(), "ERROR: %v\n", err)
 			summary.Errors += len(names)
 			continue
 		}
-		fmt.Printf("OK (%d skill(s))\n", len(names))
+		fmt.Fprintf(updateLog(), "OK (%d skill(s))\n", len(names))
 		summary.Updated += len(names)
 	}
 	return summary
@@ -331,7 +330,7 @@ func warnOrphans(orphans []string) {
 // empty 报告是否没有任何可更新的目标。
 func (t installedUpdateTargets) empty() bool {
 	return len(t.gitRepos) == 0 && len(t.originSkills) == 0 &&
-		len(t.wellKnownSkills) == 0 && len(t.orphans) == 0
+		len(t.wellKnownSkills) == 0 && len(t.orphans) == 0 && len(t.failures) == 0 && len(t.skipped) == 0
 }
 
 func groupWellKnownSkills(skills []wellKnownSkillTarget) map[string][]string {
@@ -340,17 +339,6 @@ func groupWellKnownSkills(skills []wellKnownSkillTarget) map[string][]string {
 		groups[skill.source] = append(groups[skill.source], skill.name)
 	}
 	return groups
-}
-
-// registrySchemaOrigin 读取 registry schema 的 origin，供回写时保留
-// source_kind/ref_kind/sub_path；文件缺失或损坏时返回 nil（回退旧 schema 推断）。
-func registrySchemaOrigin(reg *registry.Registry, skillDir string) *registry.SkillOrigin {
-	read := reg.ReadOrigin(skillDir)
-	if !read.HasFile || !read.Valid {
-		return nil
-	}
-	origin := read.Origin
-	return &origin
 }
 
 // toOriginTargets 把 cmd 的已安装候选转成 updater 的刷新目标。
@@ -413,11 +401,11 @@ func refreshOriginGroup(g updater.OriginGroup) (updated, skipped, errors int) {
 	if g.Ref != "" {
 		label += "@" + g.Ref
 	}
-	fmt.Printf("Updating origin %s ... ", label)
+	fmt.Fprintf(updateLog(), "Updating origin %s ... ", label)
 
 	res, err := updater.RefreshOriginGroup(g, originOptions())
 	if err != nil {
-		fmt.Printf("ERROR: %v\n", err)
+		fmt.Fprintf(updateLog(), "ERROR: %v\n", err)
 		return 0, 0, len(g.Targets)
 	}
 	printOriginFailures(res.Failures)
@@ -429,22 +417,22 @@ func refreshOriginGroup(g updater.OriginGroup) (updated, skipped, errors int) {
 
 	if res.Pinned {
 		if errN > 0 {
-			fmt.Printf("SKIPPED(pinned) rewrote %d, failed %d at %s\n", res.Written, errN, shortHash(res.CommitAfter))
+			fmt.Fprintf(updateLog(), "SKIPPED(pinned) rewrote %d, failed %d at %s\n", res.Written, errN, shortHash(res.CommitAfter))
 		} else {
-			fmt.Printf("SKIPPED: pinned at %s (rewrote %d)\n", shortHash(res.CommitAfter), res.Written)
+			fmt.Fprintf(updateLog(), "SKIPPED: pinned at %s (rewrote %d)\n", shortHash(res.CommitAfter), res.Written)
 		}
 		// pinned 计为 skipped；rewrite 失败另计 errors。
 		return 0, len(g.Targets) - errN, errN
 	}
 
 	if errN > 0 {
-		fmt.Printf("ERROR: rewrote %d, failed %d\n", res.Written, errN)
+		fmt.Fprintf(updateLog(), "ERROR: rewrote %d, failed %d\n", res.Written, errN)
 		return res.Written, 0, errN
 	}
 	if res.CommitBefore != res.CommitAfter {
-		fmt.Printf("OK (%s → %s), rewrote %d skill(s)\n", shortHash(res.CommitBefore), shortHash(res.CommitAfter), res.Written)
+		fmt.Fprintf(updateLog(), "OK (%s → %s), rewrote %d skill(s)\n", shortHash(res.CommitBefore), shortHash(res.CommitAfter), res.Written)
 	} else {
-		fmt.Printf("OK (already up to date), rewrote %d skill(s)\n", res.Written)
+		fmt.Fprintf(updateLog(), "OK (already up to date), rewrote %d skill(s)\n", res.Written)
 	}
 	return res.Written, 0, 0
 }
@@ -497,13 +485,15 @@ func toRegistryOrigin(o skillOrigin) registry.SkillOrigin {
 // skills-lock.json 中同名条目的 computedHash（以及 ref）。仅更新已存在的条目；
 // 锁文件不存在或无对应条目时静默跳过；错误只打印 warning，不改变退出码。
 func refreshProjectLockAfterUpdate(projectDir string, skills []originSkillTarget) {
-	res := updater.RefreshProjectLock(projectDir, toOriginTargets(skills))
+	reportLockRefresh(updater.RefreshProjectLock(projectDir, toOriginTargets(skills)))
+}
+func reportLockRefresh(res updater.LockResult) {
 	if res.Err != nil {
 		fmt.Fprintf(os.Stderr, "warning: refreshing skills-lock.json: %v\n", res.Err)
 	}
 	// 部分成功也要如实呈现：Err 只降级为 warning，已持久化的条目照常报告。
 	if res.Updated > 0 {
-		fmt.Printf("Refreshed %d lockfile entr%s in skills-lock.json\n", res.Updated, pluralEntry(res.Updated))
+		fmt.Fprintf(updateLog(), "Refreshed %d lockfile entr%s in skills-lock.json\n", res.Updated, pluralEntry(res.Updated))
 	}
 }
 
@@ -532,16 +522,23 @@ type inPlaceCopyTarget struct {
 func updateInPlaceInstalls(projectDir string) error {
 	// 1) 扫描项目级 agent 目录，收集带 origin 的 copy 实体；统计跳过的 symlink。
 	targets, skippedLinks, missingOrigin := collectInPlaceCopyTargets(projectDir)
+	if updatePreview {
+		var changes []updateAction
+		for _, target := range targets {
+			changes = append(changes, updateAction{target.entityDir, "refresh-copy"})
+		}
+		return printUpdateActions(changes)
+	}
 
 	if len(targets) == 0 {
-		fmt.Printf("No Copy Install entities to refresh in %s\n", projectDir)
+		fmt.Fprintf(updateLog(), "No Copy Install entities to refresh in %s\n", projectDir)
 		if skippedLinks > 0 {
-			fmt.Printf("  (skipped %d Link Install(s); use `sm update` to refresh the registry)\n", skippedLinks)
+			fmt.Fprintf(updateLog(), "  (skipped %d Link Install(s); use `sm update` to refresh the registry)\n", skippedLinks)
 		}
 		if missingOrigin > 0 {
-			fmt.Printf("  (%d install(s) without origin cannot be refreshed in place)\n", missingOrigin)
+			fmt.Fprintf(updateLog(), "  (%d install(s) without origin cannot be refreshed in place)\n", missingOrigin)
 		}
-		return nil
+		return finishCopyUpdate(0, 0, 0, skippedLinks, missingOrigin)
 	}
 
 	// 2) 按 source+ref 分组，逐组拉 cache 并回写。
@@ -576,15 +573,15 @@ func updateInPlaceInstalls(projectDir string) error {
 		}
 	}
 
-	fmt.Printf("\nSummary: %d refreshed, %d failed, %d missing cache", updated, failed, missingCache)
+	fmt.Fprintf(updateLog(), "\nSummary: %d refreshed, %d failed, %d missing cache", updated, failed, missingCache)
 	if skippedLinks > 0 {
-		fmt.Printf(", %d link installs skipped", skippedLinks)
+		fmt.Fprintf(updateLog(), ", %d link installs skipped", skippedLinks)
 	}
 	if missingOrigin > 0 {
-		fmt.Printf(", %d without origin", missingOrigin)
+		fmt.Fprintf(updateLog(), ", %d without origin", missingOrigin)
 	}
-	fmt.Println()
-	return nil
+	fmt.Fprintln(updateLog())
+	return finishCopyUpdate(updated, failed, missingCache, skippedLinks, missingOrigin)
 }
 
 // refreshInPlaceTarget 用 source cache 覆盖单个 copy 实体并回写 origin
@@ -609,7 +606,7 @@ func refreshInPlaceTarget(tgt inPlaceCopyTarget, cacheDir, commit string) bool {
 		fmt.Fprintf(os.Stderr, "  warning: origin write %s: %v\n", tgt.name, err)
 		return false
 	}
-	fmt.Printf("  ✓ %s → %s\n", tgt.name, tgt.entityDir)
+	fmt.Fprintf(updateLog(), "  ✓ %s → %s\n", tgt.name, tgt.entityDir)
 	return true
 }
 
@@ -694,15 +691,15 @@ func printPullOutcome(outMu *sync.Mutex, repo namedRepo, skipped, ok bool, err e
 	outMu.Lock()
 	defer outMu.Unlock()
 	if skipped {
-		fmt.Printf("SKIPPED: pinned at %s\n", shortHash(beforeHash))
+		fmt.Fprintf(updateLog(), "SKIPPED: pinned at %s\n", shortHash(beforeHash))
 	} else if ok {
-		fmt.Print("OK")
+		fmt.Fprint(updateLog(), "OK")
 		if commitChanged && beforeScore != nil && afterScore != nil {
 			printScoreDelta(repo.label, beforeScore, afterScore)
 		}
-		fmt.Println()
+		fmt.Fprintln(updateLog())
 	} else {
-		fmt.Printf("ERROR: %v\n%s\n", err, string(output))
+		fmt.Fprintf(updateLog(), "ERROR: %v\n%s\n", err, string(output))
 	}
 }
 
@@ -742,7 +739,12 @@ func warnCopyInstallsStale(skillName string) {
 
 // collectInstalledUpdateTargets 扫描已安装技能，收集 git 仓库与 origin-backed registry 技能。
 func collectInstalledUpdateTargets(projectDir string, names []string, includeProject, includeGlobal bool) installedUpdateTargets {
-	discovered, _ := updater.DiscoverInstalledTargets(discoveryOptions(projectDir, names, includeProject, includeGlobal))
+	discovered, diagnostics := updater.DiscoverInstalledTargets(discoveryOptions(projectDir, names, includeProject, includeGlobal))
+	for _, diag := range diagnostics {
+		if diag.Op != "eval-symlink" {
+			discovered.Failures = append(discovered.Failures, fmt.Errorf("%s %s: %w", diag.Op, diag.Path, diag.Err))
+		}
+	}
 	return toInstalledUpdateTargets(discovered)
 }
 
@@ -758,20 +760,19 @@ func discoveryOptions(projectDir string, names []string, includeProject, include
 }
 
 // toInstalledUpdateTargets 把发现结果转换成 cmd 的执行结构。发现与分类单源在
-// internal/updater；registry schema 的 origin 视图仍由 cmd 读取（两种 schema 不合并）。
+// internal/updater，保留来源的完整 schema。
 func toInstalledUpdateTargets(d updater.DiscoveredTargets) installedUpdateTargets {
 	targets := installedUpdateTargets{
-		gitRepos: d.GitRepos,
-		orphans:  d.Orphans,
+		projectLinks: d.ProjectLinks, gitRepos: d.GitRepos,
+		orphans: d.Orphans, failures: d.Failures, skipped: d.Skipped,
 	}
 	if len(d.Origins) > 0 {
-		reg := registry.New(RegistryDir)
 		for _, o := range d.Origins {
 			targets.originSkills = append(targets.originSkills, originSkillTarget{
 				skillDir:  o.SkillDir,
 				name:      o.Name,
 				origin:    legacySkillOrigin(o.Metadata),
-				regOrigin: registrySchemaOrigin(reg, o.SkillDir),
+				regOrigin: &o.Origin,
 			})
 		}
 	}
@@ -832,53 +833,12 @@ func projectInstalledSources(projectDir string) []string {
 	return sources
 }
 
-func updateSpecificSkills(names []string) error {
-	var targets installedUpdateTargets
-	seenRepo := map[string]bool{}
-	notFound := 0
-	reg := registry.New(RegistryDir)
-
-	for _, name := range names {
-		skillPath, _ := reg.FindSkillDir(name)
-		if skillPath == "" {
-			fmt.Fprintf(os.Stderr, "warning: skill %q not found in registry\n", name)
-			notFound++
-			continue
-		}
-		if repo := nearestGitRepo(skillPath, RegistryDir); repo != "" {
-			if !seenRepo[repo] {
-				seenRepo[repo] = true
-				targets.gitRepos = append(targets.gitRepos, repo)
-			}
-			continue
-		}
-		if origin, ok := readSkillOrigin(skillPath); ok {
-			targets.originSkills = append(targets.originSkills, originSkillTarget{
-				skillDir:  skillPath,
-				name:      name,
-				origin:    origin,
-				regOrigin: registrySchemaOrigin(reg, skillPath),
-			})
-			continue
-		}
-		// 无 git 无 origin：作为 orphan 进入 updateCollectedTargets 提示
-		targets.orphans = append(targets.orphans, name)
-	}
-	if err := updateCollectedTargets(targets, ""); err != nil {
-		return err
-	}
-	if notFound > 0 {
-		fmt.Printf("(plus %d skill(s) not found)\n", notFound)
-	}
-	return nil
-}
-
 // 一次更新的汇总：成功、跳过、失败计数。
 
 type updateSummary struct {
-	Updated int
-	Skipped int
-	Errors  int
+	Updated int `json:"updated"`
+	Skipped int `json:"skipped"`
+	Errors  int `json:"errors"`
 }
 
 // add 累加另一份汇总的计数。
@@ -945,7 +905,7 @@ func pullReposConcurrently(repos []namedRepo) []pullResult {
 		repo := repos[i]
 
 		outMu.Lock()
-		fmt.Printf("Updating %s ... ", repo.label)
+		fmt.Fprintf(updateLog(), "Updating %s ... ", repo.label)
 		outMu.Unlock()
 
 		beforeHash := gitHeadHash(repo.path)
@@ -1072,19 +1032,21 @@ func printScoreDelta(label string, before, after *registry.SkillScore) {
 	if delta < 0 {
 		marker = "⚠"
 	}
-	fmt.Printf("  %s Score: %d → %d (%s%d)", marker, before.Total, after.Total, sign, delta)
+	fmt.Fprintf(updateLog(), "  %s Score: %d → %d (%s%d)", marker, before.Total, after.Total, sign, delta)
 	if len(after.Notes) > 0 && delta < 0 {
-		fmt.Printf("  [%s]", strings.Join(after.Notes, ", "))
+		fmt.Fprintf(updateLog(), "  [%s]", strings.Join(after.Notes, ", "))
 	}
 }
 
 func init() {
+	updateCmd.Flags().BoolVar(&updateJSON, "json", false, "Print a JSON summary or preview")
+	updateCmd.Flags().BoolVar(&updatePreview, "dry-run", false, "List local update targets without fetching or writing")
 	updateCmd.Flags().BoolVarP(&updateGlobal, "global", "g", false, "Only update Registry Skills referenced by global installs")
 	updateCmd.Flags().BoolVarP(&updateProject, "project", "p", false, "Only update Registry Skills referenced by project installs")
 	updateCmd.Flags().BoolVarP(&updateYes, "yes", "y", false, "Skip prompts")
 	updateCmd.Flags().StringVar(&updateDir, "dir", "",
 		"Project root for installed-skill scan (default: current directory)")
-	updateCmd.Flags().BoolVar(&updateRegistry, "registry", false, "Deprecated alias for refreshing the entire Registry")
+
 	updateCmd.Flags().BoolVar(&updateInPlace, "in-place", false, "Refresh project Copy Install entities in place from their origin (no registry change)")
 	rootCmd.AddCommand(updateCmd)
 }

@@ -380,7 +380,7 @@ sm list --mcp
 - `--json` — 输出为 JSON
 - `--mcp` — 仅 MCP（registry 视图）
 - `--skills` — 仅技能
-- `--registry` — 默认 Registry 视图的弃用别名
+- `--registry <目录>` 指定注册表路径。旧版布尔别名已移除，查看默认清单直接运行 `sm list`。
 
 ### `sm profile`
 
@@ -406,6 +406,44 @@ sm profile delete my-profile
 **选项（create）：**
 - `--skills` — 逗号分隔的技能列表
 - `--mcp` — 逗号分隔的 MCP 服务器列表
+
+### 变更预览、漂移检查与版本恢复
+
+```bash
+sm status --json
+sm plan --check --json
+sm plan --apply --json
+sm diff --dir . --check --json
+sm update --dry-run --json
+sm update demo --json
+sm history demo --json
+sm rollback demo <id>
+sm rollback demo <id> --apply
+sm backup --name before-update --json
+sm restore before-update --dry-run --json
+```
+
+`plan --check` 在目标未满足时返回非零退出码。`plan --apply --json` 会实际执行并输出结果，不能与 `--check` 同用。Web 的 Projects 页面可只读比较当前与预计状态。
+
+`diff` 检查项目锁、`.sm.json` 的受管安装和数据库记录。优先使用锁定哈希，否则对照当前 Registry 原件。`--check` 在内容变化、文件缺失、链接断开或无法验证时返回非零退出码。没有跟踪记录的手动安装不在检查范围内。项目卸载会按路径标记已移除的历史记录，重新安装后恢复检查。旧数据库无法追溯升级前的主动卸载。
+
+`update --dry-run` 只列出本地目标，不联网。执行时 `--json` 输出更新、跳过和错误数量。名称未找到、来源损坏或刷新失败时返回非零退出码。固定版本和本地快照正常跳过。原来的 `sm update --registry` 简写改为 `sm update`，`--registry` 现在必须带目录。
+
+跟踪 Git 来源的 Registry 原件在更新之前保存到 `--data` 目录下的 `history/`。`rollback` 默认预览，`--apply` 会先保存当前版本。链接安装随原件变化，复制安装和项目锁不会自动改写。新版快照还记录空目录、可执行位和技能内部可解析的相对链接。旧版 ID 仍可读取。直接 Git 工作树使用 Git 自身的历史。历史独立于备份轮换，需留意磁盘使用量。
+
+备份用 SQLite 在线快照保留已提交的 WAL 数据。同名归档仅在写入成功后替换。恢复会覆盖归档内的文件，保留额外文件，遇到普通写入错误时尝试回滚。恢复前请关闭其他写入进程。当前数据库明确损坏时，会先验证替换库，再把损坏原件保留在数据目录的 `corrupt-*` 子目录中。如存在非空 WAL 或回滚日志，恢复会停止。备份不跟随符号链接，发现链接或特殊文件会报错。
+
+### 离线迁移技能和预设
+
+```bash
+sm sync export team.json --profile team --skill demo
+sm sync export team.json --profile team --skill demo --apply
+# 将文件传到目标设备后执行
+sm sync import team.json --json
+sm sync import team.json --apply
+```
+
+两个命令都默认预览。导出包含所选预设、引用的技能和显式选中的技能。迁移包为不超过 64 MiB 的 JSON，包含技能文件原文对应的字节。只与可信设备交换。MCP 仅保留名称引用，本地来源路径替换为快照标识。数据库、安装历史和 Agent 目录不迁移。导入保留相同内容，遇到冲突时停止。导入后用 `sm install --profile team` 在目标项目部署。
 
 ### `sm backup` / `sm restore`
 
