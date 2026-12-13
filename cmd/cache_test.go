@@ -73,3 +73,40 @@ func TestWriteSourceCachesShowsModeRefsAndSize(t *testing.T) {
 		}
 	}
 }
+
+// TestSourceCachesSkipsStagingDirs pins the listing contract behind the
+// cross-device fix: in-progress clones live inside data/sources/ and are
+// dot-prefixed, so they must never appear as (or be pruned as) caches.
+func TestSourceCachesSkipsStagingDirs(t *testing.T) {
+	oldData := DataDir
+	DataDir = t.TempDir()
+	t.Cleanup(func() { DataDir = oldData })
+	setTestHome(t, t.TempDir())
+
+	root := filepath.Join(DataDir, "sources")
+	staging := filepath.Join(root, ".staging-interrupted", "repo")
+	if err := os.MkdirAll(filepath.Join(staging, ".git"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	checkout := filepath.Join(root, "0123456789abcdef")
+	if err := os.MkdirAll(filepath.Join(checkout, ".git"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(checkout, "SKILL.md"), []byte("# demo"+"\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	items, err := sourceCaches()
+	if err != nil {
+		t.Fatalf("sourceCaches: %v", err)
+	}
+	if len(items) != 1 || items[0].Path != checkout {
+		t.Fatalf("items = %+v, want only %q", items, checkout)
+	}
+	if _, _, err := pruneSourceCaches(items); err != nil {
+		t.Fatalf("prune: %v", err)
+	}
+	if _, err := os.Stat(staging); err != nil {
+		t.Fatalf("prune removed a staging dir: %v", err)
+	}
+}

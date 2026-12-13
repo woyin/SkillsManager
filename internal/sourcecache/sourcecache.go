@@ -72,13 +72,35 @@ func Key(source, ref string) string {
 // Paths returns the persistent checkout and metadata paths for source+ref.
 // It preserves the historical sources/sources-meta directory names.
 func (s *Store) Paths(source, ref string) (cachePath, metadataPath string) {
+	id := Key(source, ref)
+	return filepath.Join(s.sourcesDir(), id), filepath.Join(s.metadataDir(), id+".json")
+}
+
+// sourcesDir returns the directory that holds cache checkouts.  Clones are
+// staged in this directory so the final rename never crosses a filesystem
+// boundary (see Acquire).
+func (s *Store) sourcesDir() string {
 	root := ""
 	if s != nil {
 		root = s.dataDir
 	}
-	id := Key(source, ref)
-	return filepath.Join(root, "sources", id), filepath.Join(root, "sources-meta", id+".json")
+	return filepath.Join(root, "sources")
 }
+
+// metadataDir returns the directory that holds cache metadata records.
+func (s *Store) metadataDir() string {
+	root := ""
+	if s != nil {
+		root = s.dataDir
+	}
+	return filepath.Join(root, "sources-meta")
+}
+
+// stagingPrefix names in-progress clones that live inside sourcesDir.  The dot
+// prefix keeps them out of directory listings that treat cache entries as
+// visible children, and they can never be mistaken for a checkout because a
+// cache entry is named by a 64-character hex digest (see Key).
+const stagingPrefix = ".staging-"
 
 // Paths is a package-level convenience for adapters that do not need to keep
 // a Store value.  It is equivalent to New(dataDir).Paths(source, ref).
@@ -162,15 +184,20 @@ func (s *Store) Acquire(source, ref string, offline bool) (Result, error) {
 		return Result{}, fmt.Errorf("source not cached for offline install: %s (ref %q)", source, ref)
 	}
 
-	cloneDest, err := clone(source, ref)
+	// Stage the clone inside sourcesDir rather than os.TempDir(): TMPDIR may be
+	// a different filesystem (tmpfs, separate volume, another mount), and
+	// renaming a checkout across devices fails with EXDEV.  Staging under the
+	// destination's parent keeps the publish step a same-filesystem rename.
+	cacheRoot := s.sourcesDir()
+	if err := os.MkdirAll(cacheRoot, 0755); err != nil {
+		return Result{}, fmt.Errorf("creating source cache: %w", err)
+	}
+	cloneDest, err := clone(cacheRoot, source, ref)
 	if err != nil {
 		return Result{}, err
 	}
 	defer os.RemoveAll(filepath.Dir(cloneDest))
 
-	if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
-		return Result{}, fmt.Errorf("creating source cache: %w", err)
-	}
 	if err := os.Rename(cloneDest, dest); err != nil {
 		// Another process may have populated this key while we cloned.  Reuse
 		// the winner rather than failing or replacing a valid checkout.
@@ -208,10 +235,12 @@ func isGitCheckout(path string) bool {
 	return err == nil
 }
 
-func clone(source, ref string) (string, error) {
-	tmpDir, err := os.MkdirTemp("", "sm-install-*")
+// clone stages a checkout inside stagingParent and returns the staged
+// repository path.  Callers own removing the returned path's parent.
+func clone(stagingParent, source, ref string) (string, error) {
+	tmpDir, err := os.MkdirTemp(stagingParent, stagingPrefix+"*")
 	if err != nil {
-		return "", fmt.Errorf("creating temp dir: %w", err)
+		return "", fmt.Errorf("creating staging dir: %w", err)
 	}
 	cloneDest := filepath.Join(tmpDir, "repo")
 

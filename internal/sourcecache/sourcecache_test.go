@@ -242,7 +242,7 @@ exit 0
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("SOURCECACHE_GIT_LOG", logPath)
 
-	cloneDest, err := clone("https://github.com/acme/repo", "release")
+	cloneDest, err := clone(t.TempDir(), "https://github.com/acme/repo", "release")
 	if err != nil {
 		t.Fatalf("clone explicit ref: %v", err)
 	}
@@ -292,19 +292,19 @@ exit 0
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	defaultClone, err := clone("https://github.com/acme/default", "")
+	defaultClone, err := clone(t.TempDir(), "https://github.com/acme/default", "")
 	if err != nil {
 		t.Fatalf("default-branch clone: %v", err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(filepath.Dir(defaultClone)) })
 
-	fallbackClone, err := clone("https://github.com/acme/commit", "deadbeef")
+	fallbackClone, err := clone(t.TempDir(), "https://github.com/acme/commit", "deadbeef")
 	if err != nil {
 		t.Fatalf("commit fallback clone: %v", err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(filepath.Dir(fallbackClone)) })
 
-	if _, err := clone("https://github.com/acme/bad-repo", "deadbeef"); err == nil {
+	if _, err := clone(t.TempDir(), "https://github.com/acme/bad-repo", "deadbeef"); err == nil {
 		t.Fatal("clone should report a full-clone failure after branch fallback")
 	}
 	if err := fetchAndCheckout(defaultClone, "bad-fetch"); err == nil {
@@ -319,6 +319,120 @@ exit 0
 	if got := headCommit("bad-repo"); got != "" {
 		t.Fatalf("headCommit failure = %q, want empty", got)
 	}
+}
+
+// TestCloneStagesInsideCacheRoot pins the fix for cross-device publishing: the
+// checkout must be cloned under the cache root, so the later publish rename
+// stays on one filesystem.  Staging in os.TempDir() broke whenever TMPDIR was
+// a different mount than the data directory (EXDEV).
+func TestCloneStagesInsideCacheRoot(t *testing.T) {
+	repo := makeRepo(t, "staging-root")
+	store := New(t.TempDir())
+	root := store.sourcesDir()
+	if err := os.MkdirAll(root, 0755); err != nil {
+		t.Fatal(err)
+	}
+	staged, err := clone(root, "file://"+repo, "")
+	if err != nil {
+		t.Fatalf("staging clone: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(filepath.Dir(staged)) })
+	stagingDir := filepath.Dir(staged)
+	if parent := filepath.Dir(stagingDir); parent != root {
+		t.Fatalf("staging parent = %q, want cache root %q", parent, root)
+	}
+	if base := filepath.Base(stagingDir); !strings.HasPrefix(base, stagingPrefix) {
+		t.Fatalf("staging dir %q lacks the %q prefix", base, stagingPrefix)
+	}
+	if _, err := os.Stat(filepath.Join(stagingDir, "repo", ".git")); err != nil {
+		t.Fatalf("staged checkout missing: %v", err)
+	}
+}
+
+// TestAcquireLeavesNoStagingResidue proves a successful publish consumes the
+// staging directory and that the cache root only holds keyed checkouts
+// afterwards.
+func TestAcquireLeavesNoStagingResidue(t *testing.T) {
+	repo := makeRepo(t, "no-residue")
+	store := New(t.TempDir())
+	source := "file://" + repo
+	result, err := store.Acquire(source, "", false)
+	if err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	entries, err := os.ReadDir(store.sourcesDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != Key(source, "") {
+		t.Fatalf("cache root entries = %v, want only the keyed checkout", entryNames(entries))
+	}
+	if entries[0].Name() != filepath.Base(result.Path) {
+		t.Fatalf("cache root entry = %q, want %q", entries[0].Name(), filepath.Base(result.Path))
+	}
+	second, err := store.Acquire(source, "", true)
+	if err != nil || !second.Cached || second.Path != result.Path {
+		t.Fatalf("cache hit = %+v, %v", second, err)
+	}
+}
+
+// TestAcquireCleansStagingOnCloneFailure proves a failed clone removes its
+// staging directory instead of leaving a partial checkout in the cache root.
+func TestAcquireCleansStagingOnCloneFailure(t *testing.T) {
+	bin := t.TempDir()
+	fakeGit := filepath.Join(bin, "git")
+	if err := os.WriteFile(fakeGit, []byte("#!/bin/sh"+"\n"+"exit 1"+"\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	store := New(t.TempDir())
+	if _, err := store.Acquire("https://example.invalid/repo", "", false); err == nil {
+		t.Fatal("acquire should fail when git fails")
+	}
+	entries, err := os.ReadDir(store.sourcesDir())
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatalf("reading cache root: %v", err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), stagingPrefix) {
+			t.Fatalf("failed acquire left staging dir %q", entry.Name())
+		}
+	}
+}
+
+// TestStagingDirIsNotMistakenForACacheEntry proves a leftover staging directory
+// (for example from an interrupted run) never satisfies a cache lookup.
+func TestStagingDirIsNotMistakenForACacheEntry(t *testing.T) {
+	repo := makeRepo(t, "staging-not-a-hit")
+	store := New(t.TempDir())
+	source := "file://" + repo
+	root := store.sourcesDir()
+	leftover := filepath.Join(root, stagingPrefix+"interrupted", "repo")
+	if err := os.MkdirAll(filepath.Join(leftover, ".git"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	result, err := store.Acquire(source, "", false)
+	if err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	if result.Cached {
+		t.Fatal("leftover staging dir was reported as a cache hit")
+	}
+	if result.Path == leftover {
+		t.Fatalf("acquire returned the staging path %q", leftover)
+	}
+	if _, err := os.Stat(filepath.Join(leftover, ".git")); err != nil {
+		t.Fatalf("acquire disturbed an unrelated staging dir: %v", err)
+	}
+}
+
+func entryNames(entries []os.DirEntry) []string {
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	return names
 }
 
 func BenchmarkAcquireCacheHit(b *testing.B) {

@@ -84,6 +84,12 @@ func sourceCaches() ([]sourceCache, error) {
 		if !entry.IsDir() {
 			continue
 		}
+		// Dot-prefixed children are staging clones in progress (see
+		// internal/sourcecache); they are never cache entries and must not be
+		// listed, counted, or pruned.
+		if strings.HasPrefix(entry.Name(), ".") {
+			continue
+		}
 		path := filepath.Join(root, entry.Name())
 		if _, err := os.Stat(filepath.Join(path, ".git")); err != nil {
 			continue
