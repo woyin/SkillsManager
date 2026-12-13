@@ -53,6 +53,15 @@ jobs:
       - name: go test (cmd order independence)
         run: go test ./cmd -shuffle=on -count=3
 
+      # ubuntu-latest 自带可用 docker（Runner 镜像预装，daemon 已启动），因此这里
+      # 直接跑真 Linux 二进制烟测，而不是只依赖进程内 Go 测试。scripts/linux-smoke.sh
+      # 只把新构建的二进制与 runner 脚本 docker cp 进一次性容器，容器内 /work 是
+      # tmpfs 且 --network none，因此不读写 runner 的 ~/.sm、home 或仓库数据。
+      - name: Linux binary smoke (throwaway container, no host data)
+        run: |
+          docker version
+          bash scripts/linux-smoke.sh
+
   macos:
     name: macos / full suite + vet + race + shuffle
     runs-on: macos-latest

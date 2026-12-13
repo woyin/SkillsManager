@@ -3,8 +3,10 @@
 #
 # 目的：在真实的 Ubuntu 用户态里运行编译出来的 Linux 二进制，用真实文件系统
 # 与真实 git 覆盖四类 CLI 行为：backup/restore、history/rollback、drift、迁移。
-# CI 的 linux job 只在进程内跑 Go 测试，从不执行二进制（见 .github/workflows/ci.yml
-# 的 linux job 步骤），因此这份 smoke 补的是「二进制真的能在 Linux 上跑通」这一层。
+# CI 的 linux job 在 Go 测试之后调用本脚本（见 .github/workflows/ci.yml 的 linux
+# job「Linux binary smoke」步骤），因此这份 smoke 补的是「二进制真的能在 Linux
+# 上跑通」这一层：容器只挂入编译产物与 runner 脚本，宿主 ~/.sm、仓库数据与
+# 已有容器一律不参与。
 #
 # 设计约束（刻意如此）：
 #   * 离线：容器内 --network none，全部夹具本地生成（本地 .git 仓库即 git 源）。
