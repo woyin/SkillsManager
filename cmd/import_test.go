@@ -491,3 +491,253 @@ func TestImportMissingLocalSourceReportsSync(t *testing.T) {
 		t.Fatal("a skill was written even though import failed")
 	}
 }
+
+// ── --replace 破坏性回归（验收缺陷）──
+
+// makeImportSkillDir 造一个本地目录来源（frontmatter name 与目录名一致）。
+func makeImportSkillDir(t *testing.T, name string) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), name)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	body := "---\nname: " + name + "\ndescription: import fixture for " + name + "\n---\n# " + name + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte(body), 0644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// seedReplaceSkill 在隔离 registry 中预置一个必须在失败导入后仍然存在的技能。
+func seedReplaceSkill(t *testing.T, name string) *registry.Registry {
+	t.Helper()
+	source := makeImportSkillDir(t, name)
+	reg := registry.New(RegistryDir)
+	if _, err := reg.Register(source, "", registry.SkillOrigin{SourceKind: registry.SourceLocalSnapshot, Source: source}, false); err != nil {
+		t.Fatalf("seeding registry: %v", err)
+	}
+	return reg
+}
+
+// seedReplaceMCP 预置一个 mcp/<name>.json，返回可继续查询的 registry。
+func seedReplaceMCP(t *testing.T, reg *registry.Registry, name string) {
+	t.Helper()
+	source := filepath.Join(t.TempDir(), name+".json")
+	body := `{"mcpServers":{"demo":{"type":"http","url":"https://example.test"}}}`
+	if err := os.WriteFile(source, []byte(body), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.AddMCP(source); err != nil {
+		t.Fatalf("seeding MCP %s: %v", name, err)
+	}
+}
+
+// captureStderrImport 在 fn 执行期间把 os.Stderr 重定向到临时文件并返回内容。
+func captureStderrImport(t *testing.T, fn func()) string {
+	t.Helper()
+	file, err := os.CreateTemp(t.TempDir(), "stderr-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stderr
+	os.Stderr = file
+	defer func() { os.Stderr = old }()
+	fn()
+	os.Stderr = old
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(file.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+// TestImportReplaceRefusesMCPWithoutSource 是验收缺陷的回归：--replace 下缺
+// source_url 的 MCP 条目过去会在清空现有 MCP 之后才被跳过（静默丢数据），
+// 必须在 performImport 一开始就拒绝，现存技能与 MCP 都保持原样。
+func TestImportReplaceRefusesMCPWithoutSource(t *testing.T) {
+	isolateExportImportEnv(t)
+	importMerge, importReplace = false, true
+
+	reg := seedReplaceSkill(t, "keep-me")
+	seedReplaceMCP(t, reg, "old-mcp")
+
+	data := &ExportData{
+		Skills: map[string][]registry.ItemDetail{
+			"global": {{Name: "new-skill", SourceURL: makeImportSkillDir(t, "new-skill")}},
+		},
+		MCP: []registry.ItemDetail{{Name: "ghost"}},
+	}
+	err := performImport(data)
+	if err == nil {
+		t.Fatal("--replace with an MCP entry lacking source_url must fail before touching anything")
+	}
+	if !strings.Contains(err.Error(), "source_url") {
+		t.Fatalf("error should explain the missing source_url, got: %v", err)
+	}
+	if names, _ := reg.ListMCP(); len(names) != 1 || names[0] != "old-mcp" {
+		t.Fatalf("MCP after aborted replace = %v, want [old-mcp]", names)
+	}
+	if dir, _ := reg.FindSkillDir("keep-me"); dir == "" {
+		t.Fatal("--replace removed an existing skill before rejecting the export")
+	}
+	if dir, _ := reg.FindSkillDir("new-skill"); dir != "" {
+		t.Fatalf("a skill was written even though the import was rejected: %s", dir)
+	}
+}
+
+// TestImportMergeSkipsMCPWithoutSourceWithWarning 确认 merge 语义不变：
+// 缺来源的 MCP 只跳过并告警，已有 MCP 不受影响。
+func TestImportMergeSkipsMCPWithoutSourceWithWarning(t *testing.T) {
+	isolateExportImportEnv(t)
+	importMerge, importReplace = true, false
+
+	reg := seedReplaceSkill(t, "keep-me")
+	seedReplaceMCP(t, reg, "old-mcp")
+
+	stderr := captureStderrImport(t, func() {
+		if err := performImport(&ExportData{MCP: []registry.ItemDetail{{Name: "ghost"}}}); err != nil {
+			t.Fatalf("merge must not fail on a source-less MCP entry: %v", err)
+		}
+	})
+	if !strings.Contains(stderr, "skipping") || !strings.Contains(stderr, "ghost") {
+		t.Fatalf("merge must still warn about the skipped MCP entry, got: %q", stderr)
+	}
+	if names, _ := reg.ListMCP(); len(names) != 1 || names[0] != "old-mcp" {
+		t.Fatalf("merge must keep existing MCPs, got %v", names)
+	}
+}
+
+// TestImportReplaceRejectsInvalidCategoryBeforeClearing 确认非法 category 在
+// 清空 registry 之前就被拒绝（旧实现先删除，再在 Register 时报错）。
+func TestImportReplaceRejectsInvalidCategoryBeforeClearing(t *testing.T) {
+	isolateExportImportEnv(t)
+	importMerge, importReplace = false, true
+
+	reg := seedReplaceSkill(t, "keep-me")
+
+	data := &ExportData{Skills: map[string][]registry.ItemDetail{
+		"../escape": {{Name: "evil", SourceURL: makeImportSkillDir(t, "evil")}},
+	}}
+	err := performImport(data)
+	if err == nil {
+		t.Fatal("an invalid skill category must abort the import")
+	}
+	if !strings.Contains(err.Error(), "category") {
+		t.Fatalf("error should name the invalid category, got: %v", err)
+	}
+	if dir, _ := reg.FindSkillDir("keep-me"); dir == "" {
+		t.Fatal("--replace removed existing skills before validating the category")
+	}
+	if dir, _ := reg.FindSkillDir("evil"); dir != "" {
+		t.Fatalf("invalid category entry was written anyway: %s", dir)
+	}
+}
+
+// TestPrepareImportCleansStagedTempDirsOnFailure 确认准备阶段失败时，已经为
+// 单文件来源创建的临时目录会被清理（旧实现只登记在 plan 里，失败即泄漏）。
+func TestPrepareImportCleansStagedTempDirsOnFailure(t *testing.T) {
+	dir := isolateExportImportEnv(t)
+	tmpRoot := filepath.Join(dir, "tmp")
+	if err := os.MkdirAll(tmpRoot, 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", tmpRoot)
+	importMerge, importReplace = true, false
+
+	staged := makeImportSkillDir(t, "a-staged")
+	data := &ExportData{Skills: map[string][]registry.ItemDetail{
+		"global": {
+			{Name: "a-staged", SourceURL: filepath.Join(staged, "SKILL.md")},
+			{Name: "z-ghost"},
+		},
+	}}
+	if err := performImport(data); err == nil {
+		t.Fatal("import must fail when one entry has no source")
+	}
+	entries, err := os.ReadDir(tmpRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), "sm-import-skill-") {
+			t.Fatalf("staging temp dir %s leaked after a failed prepare phase", entry.Name())
+		}
+	}
+}
+
+// TestImportCmdReplaceRefusesLegacyMCPBundle 走真实 CLI 入口（cobra 标志解析
+// → RunE → performImport）：sm export 产出的 bundle 里 MCP 没有 source_url，
+// sm import --replace 必须拒绝，且现存技能与 MCP 都保持不变。
+func TestImportCmdReplaceRefusesLegacyMCPBundle(t *testing.T) {
+	dir := isolateExportImportEnv(t)
+	t.Cleanup(func() {
+		for _, name := range []string{"replace", "merge"} {
+			if f := importCmd.Flags().Lookup(name); f != nil {
+				f.Changed = false
+			}
+		}
+	})
+	reg := seedReplaceSkill(t, "keep-me")
+	seedReplaceMCP(t, reg, "old-mcp")
+
+	bundle := filepath.Join(dir, "export.json")
+	if err := runRootCmd(t, "export", "-o", bundle); err != nil {
+		t.Fatalf("sm export failed: %v", err)
+	}
+	raw, err := os.ReadFile(bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "\"mcp\"") {
+		t.Fatalf("export should carry the registered MCP entry: %s", raw)
+	}
+
+	err = runRootCmd(t, "import", "--replace", bundle)
+	if err == nil {
+		t.Fatal("sm import --replace must refuse a bundle whose MCP entries have no source_url")
+	}
+	if !strings.Contains(err.Error(), "source_url") {
+		t.Fatalf("error should explain the missing source_url, got: %v", err)
+	}
+	if names, _ := reg.ListMCP(); len(names) != 1 || names[0] != "old-mcp" {
+		t.Fatalf("MCP after refused replace = %v, want [old-mcp]", names)
+	}
+	if dir, _ := reg.FindSkillDir("keep-me"); dir == "" {
+		t.Fatal("sm import --replace removed an existing skill before refusing the bundle")
+	}
+}
+
+// TestSyncExportHintsUseSkillLongFlag 确认离线搬运提示统一使用 --skill，
+// 不再混用 -s（sync export 的短选项），避免用户照抄后误解。
+func TestSyncExportHintsUseSkillLongFlag(t *testing.T) {
+	isolateExportImportEnv(t)
+	importMerge, importReplace = true, false
+
+	err := performImport(&ExportData{Skills: map[string][]registry.ItemDetail{
+		"global": {{Name: "ghost"}},
+	}})
+	if err == nil {
+		t.Fatal("import must fail when a skill has no source")
+	}
+	if !strings.Contains(err.Error(), "sm sync export <bundle> --skill ghost") {
+		t.Fatalf("import hint must use --skill, got: %v", err)
+	}
+	if strings.Contains(err.Error(), " -s ") {
+		t.Fatalf("import hint still uses the short -s flag: %v", err)
+	}
+
+	stderr := captureStderrImport(t, func() {
+		warnUnreconstructibleSkills(map[string][]registry.ItemDetail{
+			"global": {{Name: "ghost"}},
+		})
+	})
+	if !strings.Contains(stderr, "sm sync export <bundle> --skill ghost") {
+		t.Fatalf("export warning must use --skill, got: %q", stderr)
+	}
+	if strings.Contains(stderr, " -s ") {
+		t.Fatalf("export warning still uses the short -s flag: %q", stderr)
+	}
+}

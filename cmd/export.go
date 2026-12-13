@@ -144,7 +144,7 @@ func warnUnreconstructibleSkills(skills map[string][]registry.ItemDetail) {
 				continue
 			}
 			fmt.Fprintf(os.Stderr, "warning: skill %s/%s has no source metadata; `sm import` will refuse it. "+
-				"Re-add it with `sm add <source>`, or move the files offline with `sm sync export <bundle> -s %s --apply`.\n",
+				"Re-add it with `sm add <source>`, or move the files offline with `sm sync export <bundle> --skill %s --apply`.\n",
 				category, s.Name, s.Name)
 		}
 	}

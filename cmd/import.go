@@ -5,7 +5,8 @@
 //   - 每条目必须能重建来源；重建不了就整批失败（含 --replace），绝不清空后才发现；
 //   - 重建后的技能名必须与导出记录一致，杜绝“整仓导入”或导入错误技能；
 //   - 写入走 registry.Register，重新写入 origin，导入结果可以继续 `sm update`。
-// MCP 类目没有 provenance：没有来源的条目仍按旧语义跳过，但必须显式告警。
+// MCP 类目没有 provenance：merge 下没有来源的条目仍按旧语义跳过，但必须显式
+// 告警；--replace 下则在 performImport 开始就整批拒绝，避免清空后才发现。
 
 package cmd
 
@@ -115,7 +116,11 @@ func printImportPreview(data *ExportData) error {
 		for _, m := range data.MCP {
 			marker := ""
 			if strings.TrimSpace(m.SourceURL) == "" {
-				marker = "  ⚠ no source (will be skipped)"
+				if importReplace {
+					marker = "  ⚠ no source (--replace will refuse)"
+				} else {
+					marker = "  ⚠ no source (will be skipped)"
+				}
 				missingSource++
 			}
 			fmt.Printf("  - %s%s\n", m.Name, marker)
@@ -147,7 +152,11 @@ func printImportPreview(data *ExportData) error {
 		fmt.Fprintf(os.Stderr, "warning: %d skill entr(ies) have no source metadata; a real import would fail without changing anything.\n", unreconstructible)
 	}
 	if missingSource > 0 {
-		fmt.Fprintf(os.Stderr, "warning: %d MCP entr(ies) have no source metadata and will be skipped.\n", missingSource)
+		if importReplace {
+			fmt.Fprintf(os.Stderr, "warning: %d MCP entr(ies) have no source metadata; --replace would refuse them without changing anything.\n", missingSource)
+		} else {
+			fmt.Fprintf(os.Stderr, "warning: %d MCP entr(ies) have no source metadata and will be skipped.\n", missingSource)
+		}
 	}
 
 	fmt.Println("\nRun without --dry-run to apply changes.")
@@ -158,6 +167,13 @@ func printImportPreview(data *ExportData) error {
 // source cache），全部通过后才开始删除/写入。这样 --replace 不会在校验失败前
 // 清空已有数据。
 func performImport(data *ExportData) error {
+	// MCP 没有 provenance：--replace 会先清空已有 MCP，缺来源的条目再被跳过
+	// 就等于静默丢数据。所以在任何删除/写入之前整批拒绝（技能与 MCP 均不变）。
+	if importReplace {
+		if err := validateReplaceMCPs(data); err != nil {
+			return err
+		}
+	}
 	skills, err := prepareSkillImports(data)
 	if err != nil {
 		return err
@@ -177,6 +193,23 @@ func performImport(data *ExportData) error {
 
 	fmt.Println("✓ Import completed successfully")
 	return nil
+}
+
+// validateReplaceMCPs 在 --replace 清空 MCP 之前校验条目来源：MCP 不记录
+// provenance，清空后缺来源的条目无法重建，只能被跳过。
+func validateReplaceMCPs(data *ExportData) error {
+	missing := make([]string, 0, len(data.MCP))
+	for _, m := range data.MCP {
+		if strings.TrimSpace(m.SourceURL) == "" {
+			missing = append(missing, mcpLabel(m))
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	return fmt.Errorf("cannot replace MCP configurations from this export: %d entr(ies) have no source_url (%s); "+
+		"re-add them with `sm add --mcp <definition.json>`, or use --merge, which keeps existing MCPs and skips them. Nothing was changed",
+		len(missing), strings.Join(missing, ", "))
 }
 
 // warnOrFail 处理单项导入失败：strict（非 --merge）模式返回错误终止导入，
@@ -211,6 +244,12 @@ func prepareSkillImports(data *ExportData) ([]skillImport, error) {
 	var plans []skillImport
 	var problems []string
 	for _, category := range sortedCategories(data.Skills) {
+		// category 非法时 Register 会失败，而 --replace 已经清空了 registry；
+		// 因此必须在准备阶段（任何删除之前）校验。
+		if err := validateImportCategory(category); err != nil {
+			problems = append(problems, fmt.Sprintf("category %q: %v", category, err))
+			continue
+		}
 		items := append([]registry.ItemDetail(nil), data.Skills[category]...)
 		sort.SliceStable(items, func(i, j int) bool { return items[i].Name < items[j].Name })
 		for _, s := range items {
@@ -226,10 +265,25 @@ func prepareSkillImports(data *ExportData) ([]skillImport, error) {
 		}
 	}
 	if len(problems) > 0 {
+		// 准备阶段失败：已经就位的临时目录必须清理，否则每次失败都泄漏一份。
+		for _, plan := range plans {
+			if plan.tempDir != "" {
+				os.RemoveAll(plan.tempDir)
+			}
+		}
 		return nil, fmt.Errorf("cannot reconstruct %d skill entr(ies) from export; nothing was changed:\n  - %s",
 			len(problems), strings.Join(problems, "\n  - "))
 	}
 	return plans, nil
+}
+
+// validateImportCategory 校验导出条目里的 category：空值由 Register 归一到
+// global，其余必须是单个合法目录名（不含路径分隔或 ..）。
+func validateImportCategory(category string) error {
+	if category == "" {
+		return nil
+	}
+	return registry.ValidateCategory(category)
 }
 
 // resolveSkillImport 把单条导出技能解析为（已就位目录 + 可刷新 origin）。
@@ -249,7 +303,7 @@ func resolveSkillImport(reg *registry.Registry, category string, s registry.Item
 		}
 		return skillImport{}, fmt.Errorf("export has no source_url/provenance (registry copy carries no source); "+
 			"re-add it with `sm add <source>`, or move the files offline with "+
-			"`sm sync export <bundle> -s %s --apply` then `sm sync import <bundle> --apply`", hint)
+			"`sm sync export <bundle> --skill %s --apply` then `sm sync import <bundle> --apply`", hint)
 	}
 
 	dir, resolved, tempDir, err := materializeExportSource(origin, s.Name)
@@ -351,7 +405,7 @@ func materializeLocalSource(origin registry.SkillOrigin, wantName string) (strin
 			hint = "<name>"
 		}
 		return "", origin, "", fmt.Errorf("source path %q is not available on this machine; move the files offline with "+
-			"`sm sync export <bundle> -s %s --apply` then `sm sync import <bundle> --apply`", source, hint)
+			"`sm sync export <bundle> --skill %s --apply` then `sm sync import <bundle> --apply`", source, hint)
 	}
 	sub, err := cleanSubPath(origin.SubPath)
 	if err != nil {

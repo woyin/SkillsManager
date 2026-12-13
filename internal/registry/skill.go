@@ -102,6 +102,12 @@ func usableSkillName(name, fallback string) string {
 	return name
 }
 
+// ValidateCategory 校验 category 是否是单个合法目录名（不含路径分隔或 ..）。
+// 导出给需要"先校验、后删除"的调用方（如 sm import --replace）复用。
+func ValidateCategory(category string) error {
+	return validateCategory(category)
+}
+
 func validateCategory(category string) error {
 	if strings.Contains(category, "..") || strings.ContainsAny(category, `/\\`) {
 		return fmt.Errorf("invalid category %q: must not contain path separators or traversal sequences", category)
