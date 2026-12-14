@@ -26,13 +26,23 @@ var rootCmd = &cobra.Command{
 }
 
 func init() {
-	base := filepath.Join(home.Dir(), ".sm")
-
-	rootCmd.PersistentFlags().StringVar(&RegistryDir, "registry", filepath.Join(base, "registry"), "Registry directory path")
-	rootCmd.PersistentFlags().StringVar(&DataDir, "data", filepath.Join(base, "data"), "Data directory path")
-	rootCmd.PersistentFlags().StringVar(&ProfilesDir, "profiles", filepath.Join(base, "profiles"), "Profiles directory path")
+	rootCmd.PersistentFlags().StringVar(&RegistryDir, "registry", "", "Registry directory path")
+	rootCmd.PersistentFlags().StringVar(&DataDir, "data", "", "Data directory path")
+	rootCmd.PersistentFlags().StringVar(&ProfilesDir, "profiles", "", "Profiles directory path")
 
 	rootCmd.Version = Version
+	applyDefaultDirs()
+}
+
+// applyDefaultDirs 让 --registry、--data、--profiles 的默认值跟随当前的 HOME。
+// 本包的 init() 早于测试的 TestMain 执行，那时算出的是用户真实的 ~/.sm；
+// cmd 的测试在切换 HOME 之后必须再调用一次，否则安装记录会写进用户真实的数据目录。
+func applyDefaultDirs() {
+	base := filepath.Join(home.Dir(), ".sm")
+	for name, target := range map[string]*string{"registry": &RegistryDir, "data": &DataDir, "profiles": &ProfilesDir} {
+		*target = filepath.Join(base, name)
+		rootCmd.PersistentFlags().Lookup(name).DefValue = *target
+	}
 }
 
 // Execute runs the root cobra command and is the entry point for sm. It prints

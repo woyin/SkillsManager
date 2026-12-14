@@ -43,12 +43,15 @@ type fakeProcessOptions struct {
 	Stderr   string
 }
 
-// TestMain 在被当作伪进程调用时提前分派，否则运行正常测试。
+// TestMain 在被当作伪进程调用时提前分派；否则先把 HOME 指到一次性临时目录，再运行测试。
 func TestMain(m *testing.M) {
 	if code, handled := fakeProcessMain(); handled {
 		os.Exit(code)
 	}
-	os.Exit(m.Run())
+	restore := isolatePackageHome()
+	code := m.Run()
+	restore()
+	os.Exit(code)
 }
 
 // fakeProcessMain 判断本次进程是否是伪进程调用，并执行对应行为。
