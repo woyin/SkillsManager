@@ -20,6 +20,7 @@ func writeSkillMD(t *testing.T, dir string, frontmatter string) {
 }
 
 func TestParseFrontmatterDescription(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	writeSkillMD(t, filepath.Join(dir, "s"), "name: s\ndescription: \"A test skill\"")
 	if got := ParseFrontmatterDescription(filepath.Join(dir, "s", "SKILL.md")); got != "A test skill" {
@@ -28,6 +29,7 @@ func TestParseFrontmatterDescription(t *testing.T) {
 }
 
 func TestParseFrontmatterName(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	writeSkillMD(t, filepath.Join(dir, "repo-name"), "name: actual-skill\ndescription: A test skill")
 
@@ -38,6 +40,7 @@ func TestParseFrontmatterName(t *testing.T) {
 }
 
 func TestParseFrontmatterInternal(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	writeSkillMD(t, filepath.Join(dir, "s"), "name: s\ndescription: d\nmetadata:\n  internal: true")
 
@@ -51,6 +54,7 @@ func TestParseFrontmatterInternal(t *testing.T) {
 }
 
 func TestParseFrontmatterNotInternal(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	// A top-level `internal:` (not under metadata:) must not be treated as internal.
 	writeSkillMD(t, filepath.Join(dir, "s"), "name: s\ndescription: d\ninternal: true")
@@ -172,6 +176,7 @@ func contains(xs []string, s string) bool {
 // container dirs (e.g. .grok/skills, .windsurf/skills) are discovered,
 // aligning with npx skills AGENT_PROJECT_SKILL_DIRS.
 func TestDiscoverSkillsAgentSpecificDir(t *testing.T) {
+	t.Parallel()
 	for _, dir := range []string{".grok/skills", ".windsurf/skills", ".zcode/skills"} {
 		t.Run(dir, func(t *testing.T) {
 			src := t.TempDir()
@@ -196,6 +201,7 @@ description: test
 // they live in an agent project skill directory. This mirrors npx skills'
 // isInstalledProjectSkill discovery filter.
 func TestDiscoverSkillsSkipsLockedProjectSkills(t *testing.T) {
+	t.Parallel()
 	src := t.TempDir()
 	writeSkillMD(t, filepath.Join(src, ".agents", "skills", "foo-directory"),
 		"name: FOO\ndescription: locked by frontmatter name")

@@ -24,8 +24,8 @@ env:
     ./internal/backup ./internal/drift ./internal/history ./internal/portable
 
 jobs:
-  linux:
-    name: linux / full suite + vet + race + shuffle
+  linux-test:
+    name: linux / web + vet + unit tests
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -44,14 +44,91 @@ jobs:
       - name: go vet
         run: go vet ./...
 
-      - name: go test (full)
-        run: go test ./... -count=1
+      - name: go test (non-filesystem, non-cmd packages)
+        shell: bash
+        run: |
+          set -euo pipefail
+          excluded=""
+          for pkg in $FS_PACKAGES ./cmd; do
+            name="${pkg#./}"
+            excluded="${excluded:+$excluded|}${name}"
+          done
+          packages="$(go list ./... | grep -Ev "/(${excluded})$")"
+          if [ -z "$packages" ]; then
+            echo "no packages selected" >&2
+            exit 1
+          fi
+          # shellcheck disable=SC2086
+          go test $packages -count=1
+
+  linux-race:
+    name: linux / race (filesystem packages)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
 
       - name: go test -race (filesystem packages)
         run: go test -race $FS_PACKAGES -count=1
 
+  linux-cmd-shuffle:
+    name: linux / cmd shuffle (x3)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
       - name: go test (cmd order independence)
         run: go test ./cmd -shuffle=on -count=3
+
+  linux-smoke:
+    name: linux / binary smoke (throwaway container)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Compute smoke image cache key
+        id: smoke-image
+        shell: bash
+        run: |
+          set -euo pipefail
+          base_image="ubuntu:24.04"
+          dockerfile="$(printf 'FROM %s\nRUN apt-get update \\\n && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git ca-certificates \\\n && rm -rf /var/lib/apt/lists/*\n' "$base_image")"
+          hash="$(printf '%s' "$dockerfile" | sha256sum | cut -d' ' -f1)"
+          echo "key=sm-linux-smoke-${hash}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache smoke Docker image
+        id: smoke-image-cache
+        uses: actions/cache@v4
+        with:
+          path: /tmp/sm-smoke-image.tar
+          key: ${{ runner.os }}-${{ steps.smoke-image.outputs.key }}
+
+      - name: Load cached smoke image
+        if: steps.smoke-image-cache.outputs.cache-hit == 'true'
+        run: docker load -i /tmp/sm-smoke-image.tar
 
       # ubuntu-latest 自带可用 docker（Runner 镜像预装，daemon 已启动），因此这里
       # 直接跑真 Linux 二进制烟测，而不是只依赖进程内 Go 测试。scripts/linux-smoke.sh
@@ -62,8 +139,12 @@ jobs:
           docker version
           bash scripts/linux-smoke.sh
 
+      - name: Save smoke image for cache
+        if: steps.smoke-image-cache.outputs.cache-hit != 'true'
+        run: docker save sm-linux-smoke:ubuntu24.04 -o /tmp/sm-smoke-image.tar
+
   macos:
-    name: macos / full suite + vet + race + shuffle
+    name: macos / web + vet + unit tests + race + shuffle
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
@@ -82,8 +163,22 @@ jobs:
       - name: go vet
         run: go vet ./...
 
-      - name: go test (full)
-        run: go test ./... -count=1
+      - name: go test (non-filesystem, non-cmd packages)
+        shell: bash
+        run: |
+          set -euo pipefail
+          excluded=""
+          for pkg in $FS_PACKAGES ./cmd; do
+            name="${pkg#./}"
+            excluded="${excluded:+$excluded|}${name}"
+          done
+          packages="$(go list ./... | grep -Ev "/(${excluded})$")"
+          if [ -z "$packages" ]; then
+            echo "no packages selected" >&2
+            exit 1
+          fi
+          # shellcheck disable=SC2086
+          go test $packages -count=1
 
       - name: go test -race (filesystem packages)
         run: go test -race $FS_PACKAGES -count=1

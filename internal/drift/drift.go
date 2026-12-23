@@ -7,7 +7,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
+	"sync"
+	"sync/atomic"
 	"syscall"
 
 	"github.com/woyin/skills-manager/internal/installer"
@@ -109,18 +112,79 @@ func Inspect(ctx context.Context, projectDir, projectArg, dbPath, registryDir st
 	}
 
 	reg := registry.New(registryDir)
+	type inspectTask struct{ name, path string }
+	type baselineCache struct {
+		once  sync.Once
+		skill Skill
+	}
+	tasks := make([]inspectTask, 0, len(tracked))
 	for name, paths := range tracked {
-		if err := ctx.Err(); err != nil {
-			return report, err
-		}
-		baseline := expectedSkill(reg, name, lock.Skills[name])
 		for path := range paths {
-			skill := baseline
-			skill.Path = path
-			inspectSkill(&skill, reg)
-			report.Skills = append(report.Skills, skill)
+			tasks = append(tasks, inspectTask{name: name, path: path})
 		}
 	}
+	sort.Slice(tasks, func(i, j int) bool {
+		if tasks[i].name != tasks[j].name {
+			return tasks[i].name < tasks[j].name
+		}
+		return tasks[i].path < tasks[j].path
+	})
+	baselines := make(map[string]*baselineCache, len(tracked))
+	for name := range tracked {
+		baselines[name] = &baselineCache{}
+	}
+
+	results := make([]Skill, len(tasks))
+	workers := runtime.GOMAXPROCS(0)
+	if workers > len(tasks) {
+		workers = len(tasks)
+	}
+	var (
+		next      atomic.Int64
+		wg        sync.WaitGroup
+		errMu     sync.Mutex
+		cancelErr error
+	)
+	recordErr := func(err error) {
+		if err == nil {
+			return
+		}
+		errMu.Lock()
+		if cancelErr == nil {
+			cancelErr = err
+		}
+		errMu.Unlock()
+	}
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				idx := int(next.Add(1) - 1)
+				if idx >= len(tasks) {
+					return
+				}
+				if err := ctx.Err(); err != nil {
+					recordErr(err)
+					return
+				}
+				task := tasks[idx]
+				entry := baselines[task.name]
+				entry.once.Do(func() {
+					entry.skill = expectedSkill(reg, task.name, lock.Skills[task.name])
+				})
+				skill := entry.skill
+				skill.Path = task.path
+				inspectSkill(&skill, reg)
+				results[idx] = skill
+			}
+		}()
+	}
+	wg.Wait()
+	if cancelErr != nil {
+		return report, cancelErr
+	}
+	report.Skills = append(report.Skills, results...)
 	sort.Slice(report.Skills, func(i, j int) bool {
 		a, b := report.Skills[i], report.Skills[j]
 		if a.Name != b.Name {
@@ -238,7 +302,8 @@ func inspectSkill(skill *Skill, reg *registry.Registry) {
 		}
 	}
 
-	skill.ActualHash, err = hashDirectory(dir)
+	fullHash, sourceHash, err := hashDirectoryDual(dir)
+	skill.ActualHash = fullHash
 	if err != nil {
 		var linkErr *brokenLinkError
 		skill.Status = "unverifiable"
@@ -273,7 +338,7 @@ func inspectSkill(skill *Skill, reg *registry.Registry) {
 	default:
 		skill.Status = "modified"
 		if skill.Baseline == "lock" && origin.Valid {
-			compareWithoutOrigin(skill, dir)
+			compareWithoutOrigin(skill, sourceHash)
 		}
 	}
 }

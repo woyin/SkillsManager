@@ -16,7 +16,6 @@ A CLI tool for managing AI agent skills (Codex, Claude, Gemini, OpenCode, Hermes
 - [Directory Structure](#directory-structure)
 - [Web Dashboard](#web-dashboard)
 - [Supported AI Assistants](#supported-ai-assistants)
-- [aivo Integration](#aivo-integration)
 - [Architecture](#architecture)
 - [Contributing](#contributing)
 - [Release](#release)
@@ -510,7 +509,7 @@ Check environment and dependencies.
 sm doctor
 ```
 
-Verifies all AI tool CLI binaries (Git, Claude, Codex, Gemini, OpenCode, Hermes, OpenClaw, Go), directories, database, environment variables, and Registry integrity (duplicate names across categories, orphan skills, corrupt provenance metadata). Also detects optional [aivo](https://github.com/yuanchuan/aivo) integration.
+Verifies all AI tool CLI binaries (Git, Claude, Codex, Gemini, OpenCode, Hermes, OpenClaw, Go), directories, database, environment variables, and Registry integrity (duplicate names across categories, orphan skills, corrupt provenance metadata). 
 
 ### `sm list`
 
@@ -861,8 +860,7 @@ SkillsManager/
 │   ├── db/                  ← SQLite database (projects & installations)
 │   ├── backup/              ← Backup & restore logic
 │   ├── symlink/             ← Symlink create/verify/cleanup
-│   ├── tool/                ← AI tool definitions & detection
-│   └── aivo/                ← Optional aivo integration
+│   └── tool/                ← AI tool definitions & detection
 ├── web/                     ← Web dashboard
 │   ├── handler.go           ← REST API handlers
 │   └── static/              ← Embedded frontend (HTML/CSS/JS)
@@ -908,7 +906,7 @@ The `sm web` command starts an embedded HTTP server with a browser-based dashboa
 
 | Tab | Description |
 |-----|-------------|
-| **Overview** | Summary stats (skills, MCP servers, projects, health), aivo integration status, recent installs |
+| **Overview** | Summary stats (skills, MCP servers, projects, health), recent installs |
 | **Registry** | All skills grouped by category (with special directory badges), MCP server details |
 | **Projects** | Registered projects with profile, extra skills, and last install time |
 | **History** | Full install history with filter and sort (newest/oldest/project A-Z) |
@@ -924,7 +922,6 @@ The dashboard is powered by the following endpoints:
 | `GET /api/history` | List all installation records |
 | `GET /api/check` | Run health check (broken/orphaned symlinks, missing projects) |
 | `GET /api/tools` | Detect installed AI tools and skill directories |
-| `GET /api/aivo` | aivo integration status, active key/model, token usage, key health |
 
 All endpoints return JSON. The frontend is embedded into the binary at build time via `//go:embed`.
 
@@ -950,20 +947,6 @@ SkillsManager supports **67+ AI coding agents**. Here are the primary ones:
 | Goose | `goose` | `~/.config/goose/skills/` | — |
 
 And 50+ more agents. Use `sm install <name> --agent <name>` (Registry Install), `sm install <source> --agent <name>` (Direct Install), or `sm list --installed -a <name>` with any supported agent.
-
-## aivo Integration
-
-SkillsManager optionally integrates with [aivo](https://github.com/yuanchuan/aivo), an AI tool launcher and API key manager.
-
-- `sm doctor` detects aivo installation, reports version, key count, active key, and unhealthy keys
-- `sm status` shows the active aivo key and usage stats when aivo is installed
-- The web dashboard (`sm web`) displays aivo stats in the Overview tab
-
-aivo is **optional** — all sm commands work without it. To install:
-
-```bash
-brew install yuanchuan/tap/aivo
-```
 
 ## Architecture
 

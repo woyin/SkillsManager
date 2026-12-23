@@ -239,8 +239,6 @@ func TestPullReposRollsBackInvalidSkillUpdate(t *testing.T) {
 
 	gitRun(t, "", "init", "--bare", "-q", remote)
 	gitRun(t, "", "clone", "-q", remote, work)
-	gitRun(t, work, "config", "user.name", "test")
-	gitRun(t, work, "config", "user.email", "test@example.com")
 	writeUpdateSkill(t, work, "---\nname: safe\ndescription: this valid description triggers safely\n---\n# Safe\n")
 	gitRun(t, work, "add", ".")
 	gitRun(t, work, "commit", "-qm", "valid")
@@ -268,8 +266,6 @@ func TestPullReposRollsBackInvalidSkillUpdate(t *testing.T) {
 func TestPullReposRefusesDirtyRepository(t *testing.T) {
 	repo := t.TempDir()
 	gitRun(t, "", "init", "-q", repo)
-	gitRun(t, repo, "config", "user.name", "test")
-	gitRun(t, repo, "config", "user.email", "test@example.com")
 	writeUpdateSkill(t, repo, "initial\n")
 	gitRun(t, repo, "add", ".")
 	gitRun(t, repo, "commit", "-qm", "initial")
@@ -291,6 +287,14 @@ func gitRun(t *testing.T, dir string, args ...string) {
 	if dir != "" {
 		cmd.Dir = dir
 	}
+	cmd.Env = append(os.Environ(),
+		"GIT_AUTHOR_NAME=test",
+		"GIT_AUTHOR_EMAIL=test@example.com",
+		"GIT_COMMITTER_NAME=test",
+		"GIT_COMMITTER_EMAIL=test@example.com",
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_GLOBAL=/dev/null",
+	)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("git %v: %v: %s", args, err, out)
 	}
@@ -306,8 +310,6 @@ func writeUpdateSkill(t *testing.T, dir, content string) {
 func TestPullReposSkipsPinnedRepository(t *testing.T) {
 	repo := t.TempDir()
 	gitRun(t, "", "init", "-q", repo)
-	gitRun(t, repo, "config", "user.name", "test")
-	gitRun(t, repo, "config", "user.email", "test@example.com")
 	writeUpdateSkill(t, repo, "pinned\n")
 	gitRun(t, repo, "add", ".")
 	gitRun(t, repo, "commit", "-qm", "initial")
@@ -362,8 +364,6 @@ func TestUpdateOriginBackedSkillRewritesRegistry(t *testing.T) {
 	work := filepath.Join(t.TempDir(), "work")
 	gitRun(t, "", "init", "--bare", "-q", remote)
 	gitRun(t, "", "clone", "-q", remote, work)
-	gitRun(t, work, "config", "user.name", "test")
-	gitRun(t, work, "config", "user.email", "test@example.com")
 	skillDir := filepath.Join(work, "omega")
 	if err := os.MkdirAll(skillDir, 0755); err != nil {
 		t.Fatal(err)
@@ -682,8 +682,6 @@ func TestUpdateInPlaceRefreshesCopyEntities(t *testing.T) {
 	work := filepath.Join(t.TempDir(), "work")
 	gitRun(t, "", "init", "--bare", "-q", remote)
 	gitRun(t, "", "clone", "-q", remote, work)
-	gitRun(t, work, "config", "user.name", "test")
-	gitRun(t, work, "config", "user.email", "test@example.com")
 	skillDir := filepath.Join(work, "omega")
 	os.MkdirAll(skillDir, 0755)
 	os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("---\nname: omega\ndescription: v1 long enough description\n---\n# v1\n"), 0644)

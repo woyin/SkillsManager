@@ -11,6 +11,7 @@ import (
 )
 
 func TestRefreshProjectLockUpdatesHashAndSkipsMissingEntries(t *testing.T) {
+	t.Parallel()
 	project := t.TempDir()
 	skillDir := filepath.Join(t.TempDir(), "skill-a")
 	writeSkillFile(t, skillDir, validSkillV1)
@@ -54,6 +55,7 @@ func TestRefreshProjectLockUpdatesHashAndSkipsMissingEntries(t *testing.T) {
 }
 
 func TestRefreshProjectLockReportsSaveError(t *testing.T) {
+	t.Parallel()
 	project := t.TempDir()
 	skillDir := filepath.Join(t.TempDir(), "skill-a")
 	writeSkillFile(t, skillDir, validSkillV1)
@@ -85,6 +87,7 @@ func TestRefreshProjectLockReportsSaveError(t *testing.T) {
 }
 
 func TestRefreshProjectLockPersistsGoodEntriesWhenOneRehashFails(t *testing.T) {
+	t.Parallel()
 	project := t.TempDir()
 	goodDir := filepath.Join(t.TempDir(), "good")
 	writeSkillFile(t, goodDir, validSkillV1)

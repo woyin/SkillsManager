@@ -324,7 +324,6 @@ func TestAPIRejectsNonGetMethods(t *testing.T) {
 		"/api/history",
 		"/api/check",
 		"/api/tools",
-		"/api/aivo",
 		"/api/profiles",
 		"/api/skill?name=x",
 		"/api/plan",

@@ -12,6 +12,7 @@ import (
 )
 
 func TestValidateSkillName(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		ok   bool
@@ -43,6 +44,7 @@ func TestValidateSkillName(t *testing.T) {
 }
 
 func TestValidateDescription(t *testing.T) {
+	t.Parallel()
 	if err := ValidateDescription(""); err == nil {
 		t.Error("empty description should fail")
 	}
@@ -60,6 +62,7 @@ func TestValidateDescription(t *testing.T) {
 }
 
 func TestOriginClassifyTracking(t *testing.T) {
+	t.Parallel()
 	dir := makeSkillWithOrigin(t, "tracking-skill", SkillOrigin{
 		SourceKind: SourceGit,
 		Source:     "owner/repo",
@@ -76,6 +79,7 @@ func TestOriginClassifyTracking(t *testing.T) {
 }
 
 func TestOriginClassifyPinned(t *testing.T) {
+	t.Parallel()
 	for _, rk := range []RefKind{RefTag, RefCommit} {
 		dir := makeSkillWithOrigin(t, "pin-"+string(rk), SkillOrigin{
 			SourceKind: SourceGit,
@@ -91,6 +95,7 @@ func TestOriginClassifyPinned(t *testing.T) {
 }
 
 func TestOriginClassifySnapshot(t *testing.T) {
+	t.Parallel()
 	dir := makeSkillWithOrigin(t, "snap-skill", SkillOrigin{
 		SourceKind: SourceLocalSnapshot,
 		Source:     "/abs/local/path",
@@ -103,6 +108,7 @@ func TestOriginClassifySnapshot(t *testing.T) {
 }
 
 func TestOriginClassifyOrphan(t *testing.T) {
+	t.Parallel()
 	regDir := t.TempDir()
 	skillDir := filepath.Join(regDir, "skills", "global", "orphan-skill")
 	os.MkdirAll(skillDir, 0755)
@@ -118,6 +124,7 @@ func TestOriginClassifyOrphan(t *testing.T) {
 }
 
 func TestOriginBackwardCompatOldSchema(t *testing.T) {
+	t.Parallel()
 	regDir := t.TempDir()
 	skillDir := filepath.Join(regDir, "skills", "global", "legacy-skill")
 	os.MkdirAll(skillDir, 0755)
@@ -153,6 +160,7 @@ func TestOriginBackwardCompatOldSchema(t *testing.T) {
 }
 
 func TestOriginBackwardCompatOldSchemaPinned(t *testing.T) {
+	t.Parallel()
 	regDir := t.TempDir()
 	skillDir := filepath.Join(regDir, "skills", "global", "legacy-pin")
 	os.MkdirAll(skillDir, 0755)
@@ -173,6 +181,7 @@ func TestOriginBackwardCompatOldSchemaPinned(t *testing.T) {
 }
 
 func TestResolveUniqueSkillSingleMatch(t *testing.T) {
+	t.Parallel()
 	regDir := t.TempDir()
 	makeSkillInRegistry(t, regDir, "global", "unique-one")
 	reg := New(regDir)
@@ -186,6 +195,7 @@ func TestResolveUniqueSkillSingleMatch(t *testing.T) {
 }
 
 func TestResolveUniqueSkillNotFound(t *testing.T) {
+	t.Parallel()
 	regDir := t.TempDir()
 	os.MkdirAll(filepath.Join(regDir, "skills", "global"), 0755)
 	reg := New(regDir)
@@ -196,6 +206,7 @@ func TestResolveUniqueSkillNotFound(t *testing.T) {
 }
 
 func TestResolveUniqueSkillConflict(t *testing.T) {
+	t.Parallel()
 	regDir := t.TempDir()
 	makeSkillInRegistry(t, regDir, "global", "dup")
 	makeSkillInRegistry(t, regDir, "codex-only", "dup")
@@ -211,6 +222,7 @@ func TestResolveUniqueSkillConflict(t *testing.T) {
 }
 
 func TestFindConflictsNone(t *testing.T) {
+	t.Parallel()
 	regDir := t.TempDir()
 	makeSkillInRegistry(t, regDir, "global", "a")
 	makeSkillInRegistry(t, regDir, "global", "b")
@@ -225,6 +237,7 @@ func TestFindConflictsNone(t *testing.T) {
 }
 
 func TestFindConflictsReportsAll(t *testing.T) {
+	t.Parallel()
 	regDir := t.TempDir()
 	makeSkillInRegistry(t, regDir, "global", "dup1")
 	makeSkillInRegistry(t, regDir, "codex-only", "dup1")
@@ -241,6 +254,7 @@ func TestFindConflictsReportsAll(t *testing.T) {
 }
 
 func TestListAllOriginalsClassifies(t *testing.T) {
+	t.Parallel()
 	regDir := t.TempDir()
 	// tracking
 	makeSkillWithOriginInReg(t, regDir, "global", "track", SkillOrigin{SourceKind: SourceGit, Source: "o/r", RefKind: RefDefaultBranch})

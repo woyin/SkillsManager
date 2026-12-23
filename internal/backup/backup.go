@@ -6,6 +6,7 @@ package backup
 
 import (
 	"archive/tar"
+	"bufio"
 	"compress/gzip"
 	"encoding/json"
 	"errors"
@@ -75,10 +76,15 @@ func (m *Manager) backup(name string, allowMissingRoots bool) (string, error) {
 		return "", err
 	}
 	defer os.Remove(file.Name())
-	gw := gzip.NewWriter(file)
+	bw := bufio.NewWriterSize(file, 256<<10)
+	gw, err := gzip.NewWriterLevel(bw, gzip.BestSpeed)
+	if err != nil {
+		_ = file.Close()
+		return "", err
+	}
 	tw := tar.NewWriter(gw)
 	// Publish only after every layer has flushed successfully.
-	err = errors.Join(m.writeArchive(tw, name, allowMissingRoots), tw.Close(), gw.Close(), file.Sync(), file.Close())
+	err = errors.Join(m.writeArchive(tw, name, allowMissingRoots), tw.Close(), gw.Close(), bw.Flush(), file.Sync(), file.Close())
 	if err != nil {
 		return "", err
 	}
@@ -109,7 +115,7 @@ func (m *Manager) writeArchive(tw *tar.Writer, name string, allowMissingRoots bo
 			}
 			return fmt.Errorf("snapshot database: %w", err)
 		}
-		if err = addFileToTar(tw, "data/sm.db", snapshot); err != nil {
+		if err = addFileToTar(tw, "data/sm.db", snapshot, make([]byte, copyBufferSize)); err != nil {
 			return err
 		}
 	} else if !os.IsNotExist(err) {
@@ -253,6 +259,7 @@ func (m *Manager) FindLatest() (*BackupInfo, error) {
 // 跳过 .git 与 node_modules 目录；保留隐藏文件（如 .mcp.json、.gitkeep），
 // 因为它们承载注册表还原所需的数据。
 func addDirToTar(tw *tar.Writer, prefix, dir string) error {
+	buf := make([]byte, copyBufferSize)
 	return filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -276,12 +283,14 @@ func addDirToTar(tw *tar.Writer, prefix, dir string) error {
 		}
 
 		name := filepath.ToSlash(filepath.Join(prefix, relPath))
-		return addFileToTar(tw, name, path)
+		return addFileToTar(tw, name, path, buf)
 	})
 }
 
+const copyBufferSize = 256 << 10
+
 // addFileToTar 把单个文件加入 tar。
-func addFileToTar(tw *tar.Writer, name, path string) error {
+func addFileToTar(tw *tar.Writer, name, path string, buf []byte) error {
 	file, err := os.Open(path)
 	if err != nil {
 		return err
@@ -304,7 +313,10 @@ func addFileToTar(tw *tar.Writer, name, path string) error {
 		return err
 	}
 
-	_, err = io.Copy(tw, file)
+	if len(buf) == 0 {
+		buf = make([]byte, copyBufferSize)
+	}
+	_, err = io.CopyBuffer(tw, file, buf)
 	return err
 }
 

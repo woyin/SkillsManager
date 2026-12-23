@@ -1,7 +1,10 @@
 package db
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -261,5 +264,193 @@ func TestClose(t *testing.T) {
 
 	if err := database.Close(); err != nil {
 		t.Fatalf("Close failed: %v", err)
+	}
+}
+
+
+func TestSchemaIndexesExist(t *testing.T) {
+	dir := t.TempDir()
+	database, err := Open(filepath.Join(dir, "test.db"))
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	defer database.Close()
+
+	want := map[string]string{
+		"idx_installations_project_time": "project_path,installed_at",
+		"idx_installations_time":         "installed_at",
+	}
+	for name, wantCols := range want {
+		var found int
+		if err := database.db.QueryRow(
+			"SELECT count(*) FROM sqlite_master WHERE type='index' AND name=?", name,
+		).Scan(&found); err != nil {
+			t.Fatalf("query index %s failed: %v", name, err)
+		}
+		if found != 1 {
+			t.Fatalf("expected index %s to exist, found=%d", name, found)
+		}
+
+		rows, err := database.db.Query("PRAGMA index_info(" + name + ")")
+		if err != nil {
+			t.Fatalf("index_info(%s) failed: %v", name, err)
+		}
+		var cols []string
+		for rows.Next() {
+			var seqno, cid int
+			var colName string
+			if err := rows.Scan(&seqno, &cid, &colName); err != nil {
+				rows.Close()
+				t.Fatalf("scan index_info(%s) failed: %v", name, err)
+			}
+			cols = append(cols, colName)
+		}
+		rows.Close()
+		if got := strings.Join(cols, ","); got != wantCols {
+			t.Errorf("index %s columns = %q, want %q", name, got, wantCols)
+		}
+	}
+}
+
+func TestPragmasApplyAcrossPooledConnections(t *testing.T) {
+	dir := t.TempDir()
+	database, err := Open(filepath.Join(dir, "test.db"))
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	defer database.Close()
+
+	if got := database.db.Stats().MaxOpenConnections; got != 4 {
+		t.Fatalf("MaxOpenConnections = %d, want 4", got)
+	}
+
+	ctx := context.Background()
+	conns := make([]*sql.Conn, 0, 4)
+	for i := 0; i < 4; i++ {
+		c, err := database.db.Conn(ctx)
+		if err != nil {
+			t.Fatalf("acquire conn %d failed: %v", i, err)
+		}
+		conns = append(conns, c)
+	}
+	defer func() {
+		for _, c := range conns {
+			c.Close()
+		}
+	}()
+
+	for i, c := range conns {
+		var journalMode string
+		if err := c.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&journalMode); err != nil {
+			t.Fatalf("conn %d journal_mode query failed: %v", i, err)
+		}
+		if strings.ToLower(journalMode) != "wal" {
+			t.Errorf("conn %d journal_mode = %q, want wal", i, journalMode)
+		}
+
+		checks := []struct {
+			pragma string
+			want   int
+		}{
+			{"PRAGMA synchronous", 1},     // NORMAL
+			{"PRAGMA busy_timeout", 5000}, // 5000ms
+			{"PRAGMA foreign_keys", 1},    // ON
+			{"PRAGMA temp_store", 2},      // MEMORY
+			{"PRAGMA cache_size", -8000},
+		}
+		for _, ck := range checks {
+			var got int
+			if err := c.QueryRowContext(ctx, ck.pragma).Scan(&got); err != nil {
+				t.Fatalf("conn %d %s query failed: %v", i, ck.pragma, err)
+			}
+			if got != ck.want {
+				t.Errorf("conn %d %s = %d, want %d", i, ck.pragma, got, ck.want)
+			}
+		}
+	}
+}
+
+func TestOpenSpecialCharacterPaths(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"with space.db", "hash#q?x.db"} {
+		dbPath := filepath.Join(dir, name)
+		database, err := Open(dbPath)
+		if err != nil {
+			t.Fatalf("Open(%q) failed: %v", name, err)
+		}
+		if err := database.RecordInstallation("/project/x", "default", []string{"s"}, []string{}); err != nil {
+			t.Fatalf("RecordInstallation(%q) failed: %v", name, err)
+		}
+		installs, err := database.GetInstallations("/project/x")
+		if err != nil || len(installs) != 1 {
+			t.Fatalf("GetInstallations(%q) = %d, %v", name, len(installs), err)
+		}
+		database.Close()
+	}
+}
+
+func TestOpenInMemory(t *testing.T) {
+	database, err := Open(":memory:")
+	if err != nil {
+		t.Fatalf("Open(:memory:) failed: %v", err)
+	}
+	defer database.Close()
+	if err := database.RecordInstallation("/project/mem", "default", []string{"s"}, []string{}); err != nil {
+		t.Fatalf("RecordInstallation failed: %v", err)
+	}
+	installs, err := database.GetInstallations("/project/mem")
+	if err != nil || len(installs) != 1 {
+		t.Fatalf("GetInstallations = %d, %v", len(installs), err)
+	}
+}
+
+func seedLargeInstallations(tb testing.TB, database *DB, rows, projects int) {
+	tb.Helper()
+	tx, err := database.db.Begin()
+	if err != nil {
+		tb.Fatalf("begin tx failed: %v", err)
+	}
+	stmt, err := tx.Prepare("INSERT INTO installations (project_path, profile, skills, mcp) VALUES (?, ?, ?, ?)")
+	if err != nil {
+		tx.Rollback()
+		tb.Fatalf("prepare failed: %v", err)
+	}
+	for i := 0; i < rows; i++ {
+		project := fmt.Sprintf("/project/%d", i%projects)
+		if _, err := stmt.Exec(project, "default", "[\"skill-a\",\"skill-b\"]", "[\"mcp-x\"]"); err != nil {
+			stmt.Close()
+			tx.Rollback()
+			tb.Fatalf("seed row %d failed: %v", i, err)
+		}
+	}
+	stmt.Close()
+	if err := tx.Commit(); err != nil {
+		tb.Fatalf("commit seed failed: %v", err)
+	}
+}
+
+func BenchmarkGetInstallationsLarge(b *testing.B) {
+	dir := b.TempDir()
+	database, err := Open(filepath.Join(dir, "bench.db"))
+	if err != nil {
+		b.Fatalf("Open failed: %v", err)
+	}
+	defer database.Close()
+
+	const (
+		totalRows = 5000
+		projects  = 50
+	)
+	seedLargeInstallations(b, database, totalRows, projects)
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		installs, err := database.GetInstallations(fmt.Sprintf("/project/%d", i%projects))
+		if err != nil {
+			b.Fatalf("GetInstallations failed: %v", err)
+		}
+		if len(installs) != totalRows/projects {
+			b.Fatalf("got %d installations, want %d", len(installs), totalRows/projects)
+		}
 	}
 }

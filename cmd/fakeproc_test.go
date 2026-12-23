@@ -17,9 +17,9 @@ import (
 // 设计要点：
 //   - 不使用 #!/bin/sh，Windows 可运行；
 //   - 配置放在可执行文件旁边的 <name>.fake.json，而不是环境变量：同一测试
-//     可能同时需要伪 git 与伪 aivo，环境变量会互相覆盖；
+//     可能同时需要多个伪程序，环境变量会互相覆盖；
 //   - 只有设置了 SM_FAKE_PROC=1 且同名配置文件存在时才接管，避免误吞真实
-//     测试运行（go test 的二进制名通常不是 "git"/"aivo"）。
+//     测试运行（go test 的二进制名通常不是 "git"）。
 
 const (
 	envFakeProc = "SM_FAKE_PROC"

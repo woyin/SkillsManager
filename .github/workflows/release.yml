@@ -44,6 +44,7 @@ jobs:
           ldflags="-s -w -X github.com/woyin/skills-manager/cmd.Version=${version}"
 
           mkdir -p dist
+          dist_dir="$PWD/dist"
 
           build() {
             local goos="$1"
@@ -55,24 +56,38 @@ jobs:
 
             local binary="sm${ext}"
             local base="sm_${version}_${goos}_${goarch}"
+            local stage
+            stage="$(mktemp -d "${TMPDIR:-/tmp}/sm-build-${goos}-${goarch}.XXXXXX")"
 
             GOOS="$goos" GOARCH="$goarch" CGO_ENABLED=0 \
-              go build -trimpath -ldflags="$ldflags" -o "dist/${binary}" .
+              go build -trimpath -ldflags="$ldflags" -o "${stage}/${binary}" .
 
             if [ "$goos" = "windows" ]; then
-              (cd dist && zip "${base}.zip" "${binary}")
+              (cd "$stage" && zip "${dist_dir}/${base}.zip" "${binary}")
             else
-              (cd dist && tar -czf "${base}.tar.gz" "${binary}")
+              tar -czf "${dist_dir}/${base}.tar.gz" -C "$stage" "${binary}"
             fi
-            rm "dist/${binary}"
+            rm -rf "$stage"
           }
 
-          build linux amd64
-          build linux arm64
-          build darwin amd64
-          build darwin arm64
-          build windows amd64
-          build windows arm64
+          pids=()
+          specs=("linux amd64" "linux arm64" "darwin amd64" "darwin arm64" "windows amd64" "windows arm64")
+          for spec in "${specs[@]}"; do
+            read -r goos goarch <<< "$spec"
+            build "$goos" "$goarch" &
+            pids+=("$!")
+          done
+
+          failed=0
+          for pid in "${pids[@]}"; do
+            if ! wait "$pid"; then
+              failed=1
+            fi
+          done
+          if [ "$failed" -ne 0 ]; then
+            echo "one or more cross-compilations failed" >&2
+            exit 1
+          fi
 
           (cd dist && sha256sum * > checksums.txt)
 

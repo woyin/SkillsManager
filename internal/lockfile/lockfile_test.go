@@ -202,3 +202,23 @@ func TestComputeHashSkipsGitDir(t *testing.T) {
 		t.Error("hash changed when .git content was added (should be skipped)")
 	}
 }
+
+// BenchmarkComputeHash measures directory hashing over a small fixture.
+func BenchmarkComputeHash(b *testing.B) {
+	dir := b.TempDir()
+	skillDir := filepath.Join(dir, "my-skill")
+	if err := os.MkdirAll(skillDir, 0755); err != nil {
+		b.Fatal(err)
+	}
+	for _, name := range []string{"SKILL.md", "helper.md", "notes.md"} {
+		if err := os.WriteFile(filepath.Join(skillDir, name), []byte("# My Skill content"), 0644); err != nil {
+			b.Fatal(err)
+		}
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := ComputeHash(skillDir); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

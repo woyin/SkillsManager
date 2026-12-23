@@ -76,6 +76,7 @@ func newRegistry(t *testing.T, skills map[string]string) string {
 }
 
 func TestGroupOriginTargetsKeepsSourceRefIsolation(t *testing.T) {
+	t.Parallel()
 	targets := []OriginTarget{
 		{Name: "a", SkillDir: "/r/a", Origin: registry.SkillOrigin{Source: "s1"}},
 		{Name: "b", SkillDir: "/r/b", Origin: registry.SkillOrigin{Source: "s2", Ref: "v1"}},
@@ -108,6 +109,7 @@ func TestGroupOriginTargetsKeepsSourceRefIsolation(t *testing.T) {
 }
 
 func TestRefreshOriginGroupPinnedRewritesWithoutAdvancing(t *testing.T) {
+	t.Parallel()
 	src := newSourceRepo(t)
 	dataDir := t.TempDir()
 	cache, err := sourcecache.Acquire(dataDir, src, "v1", false)
@@ -152,6 +154,7 @@ func TestRefreshOriginGroupPinnedRewritesWithoutAdvancing(t *testing.T) {
 }
 
 func TestRefreshOriginGroupDetachedIsPinned(t *testing.T) {
+	t.Parallel()
 	src := newSourceRepo(t)
 	dataDir := t.TempDir()
 	cache, err := sourcecache.Acquire(dataDir, src, "", false)
@@ -181,6 +184,7 @@ func TestRefreshOriginGroupDetachedIsPinned(t *testing.T) {
 }
 
 func TestRefreshOriginGroupDirtyCacheReportsGroupError(t *testing.T) {
+	t.Parallel()
 	src := newSourceRepo(t)
 	dataDir := t.TempDir()
 	cache, err := sourcecache.Acquire(dataDir, src, "", false)
@@ -208,6 +212,7 @@ func TestRefreshOriginGroupDirtyCacheReportsGroupError(t *testing.T) {
 }
 
 func TestRewriteOriginTargetsAtomicAcrossSource(t *testing.T) {
+	t.Parallel()
 	src := t.TempDir()
 	gitIn(t, src, "init", "-q")
 	gitIn(t, src, "checkout", "-q", "-b", "main")
@@ -246,6 +251,7 @@ func TestRewriteOriginTargetsAtomicAcrossSource(t *testing.T) {
 }
 
 func TestRefreshOriginGroupPreservesRegistryOriginSchema(t *testing.T) {
+	t.Parallel()
 	src := newSourceRepo(t)
 	dataDir := t.TempDir()
 	cache, err := sourcecache.Acquire(dataDir, src, "v1", false)

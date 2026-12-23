@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 )
 
 // ── 技能添加 ──
@@ -378,6 +379,11 @@ func (r *Registry) ListSkillDetails() (map[string][]ItemDetail, error) {
 		return nil, err
 	}
 
+	type detailCandidate struct {
+		name  string
+		path  string
+		entry os.DirEntry
+	}
 	for _, cat := range categories {
 		if !cat.IsDir() {
 			continue
@@ -387,18 +393,43 @@ func (r *Registry) ListSkillDetails() (map[string][]ItemDetail, error) {
 		if err != nil {
 			continue
 		}
+		candidates := make([]detailCandidate, 0, len(skills))
 		for _, skill := range skills {
 			if !skill.IsDir() || skill.Name() == ".gitkeep" {
 				continue
 			}
-			path := filepath.Join(categoryDir, skill.Name())
-			// 复用 entry 自带的 Info，省去一次 os.Stat。
-			info, _ := skill.Info()
-			result[cat.Name()] = append(result[cat.Name()], itemDetailFromInfo(skill.Name(), cat.Name(), path, info))
+			candidates = append(candidates, detailCandidate{
+				name:  skill.Name(),
+				path:  filepath.Join(categoryDir, skill.Name()),
+				entry: skill,
+			})
 		}
-		sort.Slice(result[cat.Name()], func(i, j int) bool {
-			return result[cat.Name()][i].Name < result[cat.Name()][j].Name
+		if len(candidates) == 0 {
+			continue
+		}
+		details := make([]ItemDetail, len(candidates))
+		if len(candidates) > 1 {
+			var wg sync.WaitGroup
+			wg.Add(len(candidates))
+			for i := range candidates {
+				go func(i int) {
+					defer wg.Done()
+					c := candidates[i]
+					// 复用 entry 自带的 Info，省去一次 os.Stat。
+					info, _ := c.entry.Info()
+					details[i] = itemDetailFromInfo(c.name, cat.Name(), c.path, info)
+				}(i)
+			}
+			wg.Wait()
+		} else {
+			c := candidates[0]
+			info, _ := c.entry.Info()
+			details[0] = itemDetailFromInfo(c.name, cat.Name(), c.path, info)
+		}
+		sort.Slice(details, func(i, j int) bool {
+			return details[i].Name < details[j].Name
 		})
+		result[cat.Name()] = details
 	}
 
 	return result, nil

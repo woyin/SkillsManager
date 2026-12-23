@@ -20,6 +20,7 @@ func setupTestRegistry(t *testing.T) string {
 }
 
 func TestAddSkillFromLocalPath(t *testing.T) {
+	t.Parallel()
 	regDir := setupTestRegistry(t)
 	srcDir := t.TempDir()
 	os.MkdirAll(filepath.Join(srcDir, "my-skill"), 0755)
@@ -38,6 +39,7 @@ func TestAddSkillFromLocalPath(t *testing.T) {
 }
 
 func TestAddSkillUsesFrontmatterName(t *testing.T) {
+	t.Parallel()
 	regDir := setupTestRegistry(t)
 	srcDir := t.TempDir()
 	skillDir := filepath.Join(srcDir, "skills")
@@ -62,6 +64,7 @@ func TestAddSkillUsesFrontmatterName(t *testing.T) {
 }
 
 func TestAddGitSkillUsesFrontmatterName(t *testing.T) {
+	t.Parallel()
 	regDir := setupTestRegistry(t)
 	repoDir := filepath.Join(t.TempDir(), "skills.git")
 	if err := os.MkdirAll(repoDir, 0755); err != nil {
@@ -106,6 +109,7 @@ func runGit(t *testing.T, dir string, args ...string) {
 }
 
 func TestAddSkillGlobal(t *testing.T) {
+	t.Parallel()
 	regDir := setupTestRegistry(t)
 	srcDir := t.TempDir()
 	os.MkdirAll(filepath.Join(srcDir, "global-skill"), 0755)
@@ -124,6 +128,7 @@ func TestAddSkillGlobal(t *testing.T) {
 }
 
 func TestRemoveSkill(t *testing.T) {
+	t.Parallel()
 	regDir := setupTestRegistry(t)
 	skillDir := filepath.Join(regDir, "skills", "cloudflare", "test-skill")
 	os.MkdirAll(skillDir, 0755)
@@ -141,6 +146,7 @@ func TestRemoveSkill(t *testing.T) {
 }
 
 func TestListSkills(t *testing.T) {
+	t.Parallel()
 	regDir := setupTestRegistry(t)
 	os.MkdirAll(filepath.Join(regDir, "skills", "cloudflare", "skill-a"), 0755)
 	os.MkdirAll(filepath.Join(regDir, "skills", "cloudflare", "skill-b"), 0755)
@@ -161,6 +167,7 @@ func TestListSkills(t *testing.T) {
 }
 
 func TestFindSkillCategories(t *testing.T) {
+	t.Parallel()
 	t.Run("zero matches", func(t *testing.T) {
 		regDir := setupTestRegistry(t)
 		reg := New(regDir)
@@ -211,6 +218,7 @@ func TestFindSkillCategories(t *testing.T) {
 }
 
 func TestListSkillDetailsIncludesSourceAndLastUpdated(t *testing.T) {
+	t.Parallel()
 	regDir := setupTestRegistry(t)
 	skillDir := filepath.Join(regDir, "skills", "cloudflare", "worker-skill")
 	if err := os.MkdirAll(filepath.Join(skillDir, ".git"), 0755); err != nil {
@@ -244,6 +252,7 @@ func TestListSkillDetailsIncludesSourceAndLastUpdated(t *testing.T) {
 }
 
 func TestAddMCP(t *testing.T) {
+	t.Parallel()
 	regDir := setupTestRegistry(t)
 	srcDir := t.TempDir()
 	mcpJSON := `{"mcpServers":{"test":{"type":"http","url":"https://example.com/mcp"}}}`
@@ -266,6 +275,7 @@ func TestAddMCP(t *testing.T) {
 }
 
 func TestAddMCPCreatesRegistryDirectory(t *testing.T) {
+	t.Parallel()
 	regDir := t.TempDir()
 	srcDir := t.TempDir()
 	mcpJSON := `{"mcpServers":{"test":{"type":"http","url":"https://example.com/mcp"}}}`
@@ -331,6 +341,7 @@ func TestAddMCPFromGitURLClonesAndFindsDefinition(t *testing.T) {
 }
 
 func TestListAndGetMCPFromRepoDirectory(t *testing.T) {
+	t.Parallel()
 	regDir := setupTestRegistry(t)
 	repoDir := filepath.Join(regDir, "mcp", "browser")
 	if err := os.MkdirAll(repoDir, 0755); err != nil {
@@ -356,6 +367,7 @@ func TestListAndGetMCPFromRepoDirectory(t *testing.T) {
 }
 
 func TestListMCPDetailsIncludesRepoMetadata(t *testing.T) {
+	t.Parallel()
 	regDir := setupTestRegistry(t)
 	repoDir := filepath.Join(regDir, "mcp", "browser")
 	if err := os.MkdirAll(filepath.Join(repoDir, ".git"), 0755); err != nil {
@@ -383,6 +395,7 @@ func TestListMCPDetailsIncludesRepoMetadata(t *testing.T) {
 }
 
 func TestListMCP(t *testing.T) {
+	t.Parallel()
 	regDir := setupTestRegistry(t)
 	os.WriteFile(filepath.Join(regDir, "mcp", "github.json"), []byte("{}"), 0644)
 	os.WriteFile(filepath.Join(regDir, "mcp", "cloudflare.json"), []byte("{}"), 0644)
@@ -398,6 +411,7 @@ func TestListMCP(t *testing.T) {
 }
 
 func TestIsSpecialDir(t *testing.T) {
+	t.Parallel()
 	if !IsSpecialDir(Global) {
 		t.Error("Expected global to be special")
 	}
@@ -413,6 +427,7 @@ func TestIsSpecialDir(t *testing.T) {
 }
 
 func TestDir(t *testing.T) {
+	t.Parallel()
 	dir := setupTestRegistry(t)
 	reg := New(dir)
 	if reg.Dir() != dir {
@@ -421,6 +436,7 @@ func TestDir(t *testing.T) {
 }
 
 func TestRemoveMCPFile(t *testing.T) {
+	t.Parallel()
 	dir := setupTestRegistry(t)
 	mcpPath := filepath.Join(dir, "mcp", "test-server.json")
 	os.WriteFile(mcpPath, []byte(`{"mcpServers":{"test":{"type":"stdio"}}}`), 0644)
@@ -435,6 +451,7 @@ func TestRemoveMCPFile(t *testing.T) {
 }
 
 func TestRemoveMCPDirectory(t *testing.T) {
+	t.Parallel()
 	dir := setupTestRegistry(t)
 	mcpDir := filepath.Join(dir, "mcp", "my-mcp")
 	os.MkdirAll(mcpDir, 0755)
@@ -450,6 +467,7 @@ func TestRemoveMCPDirectory(t *testing.T) {
 }
 
 func TestRemoveMCPNotFound(t *testing.T) {
+	t.Parallel()
 	dir := setupTestRegistry(t)
 	reg := New(dir)
 	if err := reg.RemoveMCP("nonexistent"); err == nil {
@@ -458,6 +476,7 @@ func TestRemoveMCPNotFound(t *testing.T) {
 }
 
 func TestGetSkillPath(t *testing.T) {
+	t.Parallel()
 	dir := setupTestRegistry(t)
 	skillDir := filepath.Join(dir, "skills", "cloudflare", "my-skill")
 	os.MkdirAll(skillDir, 0755)
@@ -497,6 +516,7 @@ func TestGetSkillPath(t *testing.T) {
 }
 
 func TestFindSkillDir(t *testing.T) {
+	t.Parallel()
 	dir := setupTestRegistry(t)
 	skillDir := filepath.Join(dir, "skills", "cloudflare", "target-skill")
 	os.MkdirAll(skillDir, 0755)
@@ -520,6 +540,7 @@ func TestFindSkillDir(t *testing.T) {
 }
 
 func TestSkillNameFromPath(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		input string
 		want  string
@@ -538,6 +559,7 @@ func TestSkillNameFromPath(t *testing.T) {
 }
 
 func TestIsGitURL(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		input string
 		want  bool
@@ -558,6 +580,7 @@ func TestIsGitURL(t *testing.T) {
 }
 
 func TestAddMCPSkillDuplicate(t *testing.T) {
+	t.Parallel()
 	dir := setupTestRegistry(t)
 	srcDir := t.TempDir()
 	os.MkdirAll(filepath.Join(srcDir, "dupe-skill"), 0755)
@@ -574,6 +597,7 @@ func TestAddMCPSkillDuplicate(t *testing.T) {
 }
 
 func TestListMCPDetailsEmpty(t *testing.T) {
+	t.Parallel()
 	dir := setupTestRegistry(t)
 	reg := New(dir)
 	details, err := reg.ListMCPDetails()
@@ -589,6 +613,7 @@ func TestListMCPDetailsEmpty(t *testing.T) {
 }
 
 func TestRemoveSkillSearchAll(t *testing.T) {
+	t.Parallel()
 	regDir := setupTestRegistry(t)
 	skillDir := filepath.Join(regDir, "skills", "cloudflare", "auto-find")
 	os.MkdirAll(skillDir, 0755)
@@ -606,6 +631,7 @@ func TestRemoveSkillSearchAll(t *testing.T) {
 }
 
 func TestRemoveSkillSpecialDir(t *testing.T) {
+	t.Parallel()
 	regDir := setupTestRegistry(t)
 	skillDir := filepath.Join(regDir, "skills", "codex-only", "my-skill")
 	os.MkdirAll(skillDir, 0755)
@@ -621,6 +647,7 @@ func TestRemoveSkillSpecialDir(t *testing.T) {
 }
 
 func TestRemoveSkillNotFound(t *testing.T) {
+	t.Parallel()
 	regDir := setupTestRegistry(t)
 	reg := New(regDir)
 
@@ -631,6 +658,7 @@ func TestRemoveSkillNotFound(t *testing.T) {
 }
 
 func TestRemoveSkillWithCategoryNotFound(t *testing.T) {
+	t.Parallel()
 	regDir := setupTestRegistry(t)
 	reg := New(regDir)
 
@@ -641,6 +669,7 @@ func TestRemoveSkillWithCategoryNotFound(t *testing.T) {
 }
 
 func TestFindMCPDefinitionMcpJSON(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	validDef := `{"mcpServers": {"test": {"type": "stdio", "command": "test"}}}`
 	os.WriteFile(filepath.Join(dir, "mcp.json"), []byte(validDef), 0644)
@@ -655,6 +684,7 @@ func TestFindMCPDefinitionMcpJSON(t *testing.T) {
 }
 
 func TestFindMCPDefinitionDotMcpJSON(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	validDef := `{"mcpServers": {"test": {"type": "stdio", "command": "test"}}}`
 	os.WriteFile(filepath.Join(dir, ".mcp.json"), []byte(validDef), 0644)
@@ -669,6 +699,7 @@ func TestFindMCPDefinitionDotMcpJSON(t *testing.T) {
 }
 
 func TestFindMCPDefinitionNestedJSON(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	nested := filepath.Join(dir, "subdir")
 	os.MkdirAll(nested, 0755)
@@ -685,6 +716,7 @@ func TestFindMCPDefinitionNestedJSON(t *testing.T) {
 }
 
 func TestFindMCPDefinitionNotFound(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "readme.txt"), []byte("not json"), 0644)
 
@@ -695,6 +727,7 @@ func TestFindMCPDefinitionNotFound(t *testing.T) {
 }
 
 func TestFindMCPDefinitionInvalidJSON(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "mcp.json"), []byte(`{not valid json`), 0644)
 
@@ -705,6 +738,7 @@ func TestFindMCPDefinitionInvalidJSON(t *testing.T) {
 }
 
 func TestFindMCPDefinitionMissingMcpServers(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "mcp.json"), []byte(`{"other": "data"}`), 0644)
 
@@ -715,6 +749,7 @@ func TestFindMCPDefinitionMissingMcpServers(t *testing.T) {
 }
 
 func TestAddMCPFromDirectory(t *testing.T) {
+	t.Parallel()
 	regDir := setupTestRegistry(t)
 	sourceDir := t.TempDir()
 	validDef := `{"mcpServers": {"dir-mcp": {"type": "stdio", "command": "test"}}}`
@@ -740,6 +775,7 @@ func TestAddMCPFromDirectory(t *testing.T) {
 }
 
 func TestAddMCPFromJSONFile(t *testing.T) {
+	t.Parallel()
 	regDir := setupTestRegistry(t)
 	sourceFile := filepath.Join(t.TempDir(), "custom-mcp.json")
 	validDef := `{"mcpServers": {"custom": {"type": "stdio", "command": "test"}}}`
@@ -753,6 +789,7 @@ func TestAddMCPFromJSONFile(t *testing.T) {
 }
 
 func TestAddMCPInvalidJSON(t *testing.T) {
+	t.Parallel()
 	regDir := setupTestRegistry(t)
 	sourceFile := filepath.Join(t.TempDir(), "bad.json")
 	os.WriteFile(sourceFile, []byte(`{not json`), 0644)
@@ -765,6 +802,7 @@ func TestAddMCPInvalidJSON(t *testing.T) {
 }
 
 func TestAddMCPDirectoryNoDefinition(t *testing.T) {
+	t.Parallel()
 	regDir := setupTestRegistry(t)
 	sourceDir := t.TempDir()
 	os.WriteFile(filepath.Join(sourceDir, "readme.txt"), []byte("no mcp here"), 0644)
@@ -777,6 +815,7 @@ func TestAddMCPDirectoryNoDefinition(t *testing.T) {
 }
 
 func TestListMCPDetailsWithDirectory(t *testing.T) {
+	t.Parallel()
 	regDir := setupTestRegistry(t)
 	mcpDir := filepath.Join(regDir, "mcp", "my-mcp")
 	os.MkdirAll(mcpDir, 0755)
@@ -800,6 +839,7 @@ func TestListMCPDetailsWithDirectory(t *testing.T) {
 }
 
 func TestNormalizeGitURL(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name   string
 		input  string
@@ -824,6 +864,7 @@ func TestNormalizeGitURL(t *testing.T) {
 // ── Plugin manifest discovery tests ──
 
 func TestDiscoverSkillsPluginManifest(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 
 	// Create a plugin with skills referenced in plugin.json
@@ -871,6 +912,7 @@ func TestDiscoverSkillsPluginManifest(t *testing.T) {
 	}
 }
 func TestDiscoverSkillsPluginManifestPluginName(t *testing.T) {
+	t.Parallel()
 	// Smoke-check that PluginName flows through marketplace.json discovery too.
 	dir := t.TempDir()
 	pluginDir := filepath.Join(dir, ".claude-plugin")
@@ -899,6 +941,7 @@ func TestDiscoverSkillsPluginManifestPluginName(t *testing.T) {
 }
 
 func TestDiscoverSkillsMarketplaceJSON(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 
 	// Create marketplace.json with pluginRoot
@@ -945,6 +988,7 @@ func TestDiscoverSkillsMarketplaceJSON(t *testing.T) {
 }
 
 func TestDiscoverSkillsCodexPlugin(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 
 	// Create .codex-plugin/plugin.json
@@ -979,6 +1023,7 @@ func TestDiscoverSkillsCodexPlugin(t *testing.T) {
 }
 
 func TestDiscoverSkillsPluginManifestDeduplication(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 
 	// Create a skill in the standard skills/ directory AND referenced in plugin.json
@@ -1012,6 +1057,7 @@ func TestDiscoverSkillsPluginManifestDeduplication(t *testing.T) {
 }
 
 func TestDiscoverSkillsInvalidPluginJSON(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 
 	// Create an invalid plugin.json (should not crash, just skip)
@@ -1033,6 +1079,7 @@ func TestDiscoverSkillsInvalidPluginJSON(t *testing.T) {
 // 开启后能发现更深的容器目录外 SKILL.md，且容器内同名技能优先
 // （shallower shadows deeper）。
 func TestDiscoverSkillsFullDepth(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 
 	// 标准容器内一个 skill（skills/in-container/SKILL.md）。
@@ -1093,6 +1140,7 @@ func names(skills []DiscoveredSkill) map[string]bool {
 // TestDiscoverSkillsAutoFullDepth 验证 AutoFullDepth：标准位置无技能时
 // 自动回退到全仓库递归；标准位置有技能时不触发递归（无开销、不越权发现）。
 func TestDiscoverSkillsAutoFullDepth(t *testing.T) {
+	t.Parallel()
 	t.Run("fallback_when_standard_empty", func(t *testing.T) {
 		dir := t.TempDir()
 		// 标准位置无任何 SKILL.md；深层 examples/a/b/orphan 有。

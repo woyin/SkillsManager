@@ -14,8 +14,29 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
+	"sync"
 	"sync/atomic"
 )
+
+const copyBufferSize = 32 * 1024
+
+// copyBufferPool 复用 32KB 拷贝缓冲区，避免每个文件拷贝都分配一块堆内存。
+var copyBufferPool = sync.Pool{
+	New: func() any {
+		buf := make([]byte, copyBufferSize)
+		return &buf
+	},
+}
+
+// copySem 限制并发文件拷贝数量，避免大目录并行拷贝时打开过多文件。
+var copySem = func() chan struct{} {
+	n := runtime.GOMAXPROCS(0)
+	if n < 1 {
+		n = 1
+	}
+	return make(chan struct{}, n)
+}()
 
 // skipDirs 是永远不拷贝的目录条目：版本控制元数据、依赖树与构建产物，
 // 拷贝它们既浪费空间又无还原价值（对齐 npx skills 的拷贝排除集）。
@@ -58,16 +79,43 @@ func CopyDir(src, dest string) error {
 		return err
 	}
 
-	for _, entry := range entries {
-		srcPath := filepath.Join(src, entry.Name())
-		destPath := filepath.Join(dest, entry.Name())
+	// 单条目时无需并行开销；多条目时并行拷贝，但仍按条目顺序返回首个错误。
+	if len(entries) <= 1 {
+		for _, entry := range entries {
+			srcPath := filepath.Join(src, entry.Name())
+			destPath := filepath.Join(dest, entry.Name())
 
+			// 跳过版本控制与依赖目录（整棵子树都不拷贝）。
+			if entry.IsDir() && skipDirs[entry.Name()] {
+				continue
+			}
+
+			if err := copyEntry(srcPath, destPath, entry); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	errs := make([]error, len(entries))
+	var wg sync.WaitGroup
+	for i, entry := range entries {
 		// 跳过版本控制与依赖目录（整棵子树都不拷贝）。
 		if entry.IsDir() && skipDirs[entry.Name()] {
 			continue
 		}
+		srcPath := filepath.Join(src, entry.Name())
+		destPath := filepath.Join(dest, entry.Name())
+		wg.Add(1)
+		go func(idx int, srcPath, destPath string, entry os.DirEntry) {
+			defer wg.Done()
+			errs[idx] = copyEntry(srcPath, destPath, entry)
+		}(i, srcPath, destPath, entry)
+	}
+	wg.Wait()
 
-		if err := copyEntry(srcPath, destPath, entry); err != nil {
+	for _, err := range errs {
+		if err != nil {
 			return err
 		}
 	}
@@ -77,16 +125,22 @@ func CopyDir(src, dest string) error {
 // copyEntry 拷贝单个目录项：符号链接解析后按目标类型递归拷贝或拷文件，
 // 普通目录递归拷贝，普通文件直接拷贝。
 func copyEntry(srcPath, destPath string, entry os.DirEntry) error {
-	info, err := entry.Info()
-	if err != nil {
-		return err
+	// 优先使用 entry.Type()（Linux/macOS 上零系统调用）判断目录与符号链接；
+	// 仅当类型未知（Type()==0，例如普通文件或 d_type 未知）时才回退到 Info()。
+	typ := entry.Type()
+	if typ == 0 {
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		typ = info.Mode().Type()
 	}
 
 	// 入口层也处理符号链接：解析后判断目标是目录还是文件。
-	if info.Mode()&os.ModeSymlink != 0 {
+	if typ&os.ModeSymlink != 0 {
 		return copySymlinkEntry(srcPath, destPath)
 	}
-	if entry.IsDir() {
+	if typ.IsDir() {
 		return CopyDir(srcPath, destPath)
 	}
 	return copyFile(srcPath, destPath)
@@ -127,6 +181,9 @@ func resolveSymlink(link string) (string, error) {
 // 调用——在大目录递归拷贝（BenchmarkCopyDirRecursive）下能显著
 // 减少系统调用次数。
 func copyFile(src, dest string) error {
+	copySem <- struct{}{}
+	defer func() { <-copySem }()
+
 	in, err := os.Open(src)
 	if err != nil {
 		return err
@@ -143,10 +200,14 @@ func copyFile(src, dest string) error {
 	if err != nil {
 		return err
 	}
-	// 若 io.Copy 失败，关闭前主动删除可能写了一半的目标文件，
+
+	buf := copyBufferPool.Get().(*[]byte)
+	defer copyBufferPool.Put(buf)
+
+	// 若 io.CopyBuffer 失败，关闭前主动删除可能写了一半的目标文件，
 	// 避免留下损坏内容。close 错误以 defer 形式忽略，因为拷贝失败
 	// 本身已是更严重的错误。
-	if _, err := io.Copy(out, in); err != nil {
+	if _, err := io.CopyBuffer(out, in, *buf); err != nil {
 		out.Close()
 		os.Remove(dest)
 		return err

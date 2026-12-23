@@ -280,8 +280,6 @@ func TestCachedGitSourcePinsRefAndSeparatesCache(t *testing.T) {
 		t.Fatal(err)
 	}
 	gitRun(t, "", "init", "-q", repo)
-	gitRun(t, repo, "config", "user.name", "test")
-	gitRun(t, repo, "config", "user.email", "test@example.com")
 	writeUpdateSkill(t, repo, "one\n")
 	gitRun(t, repo, "add", ".")
 	gitRun(t, repo, "commit", "-qm", "one")
@@ -319,8 +317,6 @@ func TestCachedGitSourceOfflineUsesExactCache(t *testing.T) {
 		t.Fatal(err)
 	}
 	gitRun(t, "", "init", "-q", repo)
-	gitRun(t, repo, "config", "user.name", "test")
-	gitRun(t, repo, "config", "user.email", "test@example.com")
 	writeUpdateSkill(t, repo, "offline\n")
 	gitRun(t, repo, "add", ".")
 	gitRun(t, repo, "commit", "-qm", "initial")
@@ -353,8 +349,6 @@ func TestListSkillsFromSourceOfflineUsesPinnedCache(t *testing.T) {
 		t.Fatal(err)
 	}
 	gitRun(t, "", "init", "-q", repo)
-	gitRun(t, repo, "config", "user.name", "test")
-	gitRun(t, repo, "config", "user.email", "test@example.com")
 	makeLocalSkillSource(t, repo, "alpha")
 	gitRun(t, repo, "add", ".")
 	gitRun(t, repo, "commit", "-qm", "alpha")
@@ -387,8 +381,6 @@ func TestInstallGitSourceWritesOriginAndSymlinksRegistry(t *testing.T) {
 	}
 	makeLocalSkillSource(t, repo, "gamma")
 	gitRun(t, "", "init", "-q", repo)
-	gitRun(t, repo, "config", "user.name", "test")
-	gitRun(t, repo, "config", "user.email", "test@example.com")
 	gitRun(t, repo, "add", ".")
 	gitRun(t, repo, "commit", "-qm", "init")
 

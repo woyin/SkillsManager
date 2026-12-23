@@ -76,8 +76,7 @@ func setTestHome(t *testing.T, dir string) string {
 
 // isolatePath 把 PATH 收窄为"仅含显式保留程序"的临时目录。
 //
-// 默认只保留 git：宿主 aivo 因此不可见（aivo.Detect 返回未安装，status 不再
-// 执行真实 aivo 子进程），宿主 Agent 二进制也不可见。这不是清空 PATH，而是
+// 默认只保留 git：宿主 Agent 二进制不可见。这不是清空 PATH，而是
 // 显式保留清单；需要的程序必须逐个列出，缺失时立即失败。
 //
 // POSIX 用符号链接；Windows 复制二进制（符号链接需要额外权限）。

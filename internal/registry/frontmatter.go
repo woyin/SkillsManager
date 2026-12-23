@@ -8,9 +8,23 @@ package registry
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"strings"
+	"sync"
 )
+
+// frontmatterPrefixSize 是解析 frontmatter 时首次读取的最大前缀字节数。
+// 绝大多数 SKILL.md 的闭合 "---" 都在前 16KB 内，因此无需读取整份文件。
+const frontmatterPrefixSize = 16 * 1024
+
+// frontmatterBufPool 复用 16KB 前缀读取缓冲，避免每次解析都分配大块内存。
+var frontmatterBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, frontmatterPrefixSize)
+		return &b
+	},
+}
 
 // skillFrontmatter 是从 SKILL.md frontmatter 中抽取出的字段集合。
 // 目前关心三项：技能名、技能描述和是否为内部技能。
@@ -24,6 +38,37 @@ type skillFrontmatter struct {
 // 任何 I/O 错误都会返回零值 skillFrontmatter（调用方通常在文件不存在
 // 时直接忽略该技能）。
 func parseSkillFrontmatter(skillMDPath string) skillFrontmatter {
+	f, err := os.Open(skillMDPath)
+	if err != nil {
+		return skillFrontmatter{}
+	}
+	bufPtr := frontmatterBufPool.Get().(*[]byte)
+	defer frontmatterBufPool.Put(bufPtr)
+	buf := *bufPtr
+
+	n, readErr := io.ReadFull(f, buf)
+	complete := readErr == io.EOF || readErr == io.ErrUnexpectedEOF
+	if readErr != nil && !complete {
+		_ = f.Close()
+		return skillFrontmatter{}
+	}
+	if complete {
+		// 文件本身不超过前缀缓冲：已读到全部内容。
+		_ = f.Close()
+		return parseFrontmatterBytes(buf[:n])
+	}
+
+	prefix := buf[:n]
+	if bytes.HasPrefix(prefix, []byte("---")) {
+		if bytes.Contains(prefix[3:], []byte("\n---")) {
+			// 闭合标记已在前 16KB 内，仅用前缀即可完成解析。
+			_ = f.Close()
+			return parseFrontmatterBytes(prefix)
+		}
+	}
+
+	// 前缀内没有闭合标记：回退到完整读取。
+	_ = f.Close()
 	data, err := os.ReadFile(skillMDPath)
 	if err != nil {
 		return skillFrontmatter{}

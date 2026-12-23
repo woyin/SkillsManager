@@ -16,7 +16,6 @@
 - [目录结构](#目录结构)
 - [Web 仪表盘](#web-仪表盘)
 - [支持的 AI 助手](#支持的-ai-助手)
-- [aivo 集成](#aivo-集成)
 - [架构](#架构)
 - [贡献](#贡献)
 - [发布](#发布)
@@ -345,7 +344,7 @@ sm check --fix  # 自动修复损坏的符号链接
 sm doctor
 ```
 
-验证所有 AI 工具 CLI 二进制文件（Git、Claude、Codex、Gemini、OpenCode、Hermes、OpenClaw、Go）、目录、数据库、环境变量，以及 Registry 完整性（跨 category 同名、orphan 技能、损坏的 provenance 元数据）。同时检测可选的 [aivo](https://github.com/yuanchuan/aivo) 集成。
+验证所有 AI 工具 CLI 二进制文件（Git、Claude、Codex、Gemini、OpenCode、Hermes、OpenClaw、Go）、目录、数据库、环境变量，以及 Registry 完整性（跨 category 同名、orphan 技能、损坏的 provenance 元数据）。
 
 ### `sm list`
 
@@ -632,8 +631,7 @@ SkillsManager/
 │   ├── db/                  ← SQLite 数据库（项目和安装记录）
 │   ├── backup/              ← 备份和恢复逻辑
 │   ├── symlink/             ← 符号链接创建/验证/清理
-│   ├── tool/                ← AI 工具定义和检测
-│   └── aivo/                ← 可选 aivo 集成
+│   └── tool/                ← AI 工具定义和检测
 ├── web/                     ← Web 仪表盘
 │   ├── handler.go           ← REST API 处理器
 │   └── static/              ← 嵌入式前端（HTML/CSS/JS）
@@ -677,7 +675,7 @@ sm --version
 
 | 标签 | 描述 |
 |------|------|
-| **概览** | 汇总统计（技能、MCP 服务器、项目、健康状态）、aivo 集成状态、最近安装 |
+| **概览** | 汇总统计（技能、MCP 服务器、项目、健康状态）、最近安装 |
 | **注册表** | 所有技能按类别分组（带特殊目录标记）、MCP 服务器详情 |
 | **项目** | 已注册项目，包含配置文件、额外技能和最近安装时间 |
 | **历史** | 完整安装历史，支持过滤和排序（最新/最旧/项目名 A-Z） |
@@ -693,7 +691,6 @@ sm --version
 | `GET /api/history` | 列出所有安装记录 |
 | `GET /api/check` | 运行健康检查（损坏/孤立符号链接、缺失项目） |
 | `GET /api/tools` | 检测已安装的 AI 工具和技能目录 |
-| `GET /api/aivo` | aivo 集成状态、活跃密钥/模型、Token 使用量、密钥健康状态 |
 
 所有端点返回 JSON。前端在构建时通过 `//go:embed` 嵌入到二进制文件中。
 
@@ -707,20 +704,6 @@ sm --version
 | OpenCode | `~/.opencode/skills/` | `OPENCODE.md` |
 | Hermes | `~/.hermes/skills/` | `HERMES.md` |
 | OpenClaw | `~/.openclaw/skills/` | `OPENCLAW.md` |
-
-## aivo 集成
-
-SkillsManager 可选集成 [aivo](https://github.com/yuanchuan/aivo)，一个 AI 工具启动器和 API 密钥管理器。
-
-- `sm doctor` 检测 aivo 安装状态，报告版本、密钥数量、活跃密钥和不健康的密钥
-- `sm status` 在 aivo 已安装时显示活跃密钥和使用统计
-- Web 仪表盘（`sm web`）在概览标签页中显示 aivo 统计信息
-
-aivo 是**可选的** —— 所有 sm 命令在没有 aivo 的情况下也能正常工作。安装方式：
-
-```bash
-brew install yuanchuan/tap/aivo
-```
 
 ## 架构
 

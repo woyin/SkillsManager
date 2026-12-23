@@ -12,7 +12,6 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	"github.com/woyin/skills-manager/internal/aivo"
 	"github.com/woyin/skills-manager/internal/registry"
 	"github.com/woyin/skills-manager/internal/tool"
 )
@@ -45,7 +44,6 @@ func init() {
 func runDoctor() []checkResult {
 	var results []checkResult
 	results = append(results, checkCLITools()...)
-	results = append(results, checkAivo()...)
 	results = append(results, checkDirectories()...)
 	results = append(results, checkDatabase()...)
 	results = append(results, checkEnvironment()...)
@@ -169,70 +167,6 @@ func checkCLITools() []checkResult {
 	}
 
 	results = append(results, binaryCheck("Go", "go"))
-
-	return results
-}
-
-// 检查 aivo 安装与 API key 健康度。
-
-func checkAivo() []checkResult {
-	var results []checkResult
-
-	info := aivo.Detect()
-	if !info.Installed {
-		results = append(results, checkResult{
-			Name:    "aivo",
-			Status:  "warn",
-			Message: "not found (optional: API key management & model routing)",
-		})
-		return results
-	}
-
-	results = append(results, checkResult{
-		Name:    "aivo",
-		Status:  "pass",
-		Message: fmt.Sprintf("%s (%s)", info.Path, info.Version),
-	})
-
-	keys := aivo.ListKeys()
-	if len(keys) == 0 {
-		results = append(results, checkResult{
-			Name:    "aivo keys",
-			Status:  "warn",
-			Message: "no API keys configured",
-		})
-		return results
-	}
-
-	healthy, failed := 0, 0
-	for _, k := range keys {
-		if k.PingOK != nil && *k.PingOK {
-			healthy++
-		} else {
-			failed++
-		}
-	}
-
-	active := aivo.ActiveKeyFromKeys(keys)
-	activeMsg := "none"
-	if active != nil {
-		activeMsg = active.Name
-	}
-
-	msg := fmt.Sprintf("%d key(s), active: %s", len(keys), activeMsg)
-	if failed > 0 {
-		msg += fmt.Sprintf(" (%d unhealthy)", failed)
-	}
-	status := "pass"
-	if failed > 0 {
-		status = "warn"
-	}
-
-	results = append(results, checkResult{
-		Name:    "aivo keys",
-		Status:  status,
-		Message: msg,
-	})
 
 	return results
 }

@@ -17,6 +17,7 @@ func writeValidSkill(t *testing.T, dir string) {
 }
 
 func TestRegisterDefaultsToGlobal(t *testing.T) {
+	t.Parallel()
 	regDir := t.TempDir()
 	os.MkdirAll(filepath.Join(regDir, "skills", "global"), 0755)
 	reg := New(regDir)
@@ -43,6 +44,7 @@ func TestRegisterDefaultsToGlobal(t *testing.T) {
 }
 
 func TestRegisterRejectsMissingName(t *testing.T) {
+	t.Parallel()
 	regDir := t.TempDir()
 	reg := New(regDir)
 	src := filepath.Join(t.TempDir(), "bad")
@@ -60,6 +62,7 @@ func TestRegisterRejectsMissingName(t *testing.T) {
 }
 
 func TestRegisterRejectsInvalidName(t *testing.T) {
+	t.Parallel()
 	regDir := t.TempDir()
 	reg := New(regDir)
 	src := filepath.Join(t.TempDir(), "src")
@@ -73,6 +76,7 @@ func TestRegisterRejectsInvalidName(t *testing.T) {
 }
 
 func TestRegisterRejectsMissingDescription(t *testing.T) {
+	t.Parallel()
 	regDir := t.TempDir()
 	reg := New(regDir)
 	src := filepath.Join(t.TempDir(), "src")
@@ -86,6 +90,7 @@ func TestRegisterRejectsMissingDescription(t *testing.T) {
 }
 
 func TestRegisterMaterializesSingleSkillMD(t *testing.T) {
+	t.Parallel()
 	regDir := t.TempDir()
 	reg := New(regDir)
 	src := filepath.Join(t.TempDir(), "SKILL.md")
@@ -106,6 +111,7 @@ func TestRegisterMaterializesSingleSkillMD(t *testing.T) {
 }
 
 func TestRegisterRejectsNonSkillMDFile(t *testing.T) {
+	t.Parallel()
 	regDir := t.TempDir()
 	reg := New(regDir)
 	src := filepath.Join(t.TempDir(), "README.md")
@@ -119,6 +125,7 @@ func TestRegisterRejectsNonSkillMDFile(t *testing.T) {
 }
 
 func TestRegisterSameSourceRefreshes(t *testing.T) {
+	t.Parallel()
 	regDir := t.TempDir()
 	reg := New(regDir)
 	src := filepath.Join(t.TempDir(), "my-skill")
@@ -146,6 +153,7 @@ func TestRegisterSameSourceRefreshes(t *testing.T) {
 }
 
 func TestRegisterDifferentSourceFails(t *testing.T) {
+	t.Parallel()
 	regDir := t.TempDir()
 	reg := New(regDir)
 	src1 := filepath.Join(t.TempDir(), "a", "my-skill")
@@ -163,6 +171,7 @@ func TestRegisterDifferentSourceFails(t *testing.T) {
 }
 
 func TestRegisterForceReplaces(t *testing.T) {
+	t.Parallel()
 	regDir := t.TempDir()
 	reg := New(regDir)
 	src1 := filepath.Join(t.TempDir(), "a", "my-skill")
@@ -188,6 +197,7 @@ func TestRegisterForceReplaces(t *testing.T) {
 }
 
 func TestRegisterCrossCategorySameNameFails(t *testing.T) {
+	t.Parallel()
 	regDir := t.TempDir()
 	reg := New(regDir)
 	src := filepath.Join(t.TempDir(), "my-skill")
@@ -203,6 +213,7 @@ func TestRegisterCrossCategorySameNameFails(t *testing.T) {
 }
 
 func TestRegisterWritesOrigin(t *testing.T) {
+	t.Parallel()
 	regDir := t.TempDir()
 	reg := New(regDir)
 	src := filepath.Join(t.TempDir(), "my-skill")

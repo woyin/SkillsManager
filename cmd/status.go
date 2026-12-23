@@ -1,5 +1,5 @@
 // cmd/status.go 实现 `sm status`：项目健康一页纸——
-// profile、项目/全局已装技能、断链/orphan 问题与修复提示，以及 aivo 状态。
+// profile、项目/全局已装技能、断链/orphan 问题与修复提示。
 
 package cmd
 
@@ -13,7 +13,6 @@ import (
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
-	"github.com/woyin/skills-manager/internal/aivo"
 	"github.com/woyin/skills-manager/internal/project"
 	"github.com/woyin/skills-manager/internal/registry"
 	"github.com/woyin/skills-manager/internal/symlink"
@@ -31,9 +30,7 @@ var statusCmd = &cobra.Command{
   • Installed skills in project scope (./<agent>/skills)
   • Global installed skills summary (~/<agent>/skills)
   • Issues: broken symlinks, orphan skills (not updatable)
-  • Suggested next commands
-
-Also prints aivo status when installed.`,
+  • Suggested next commands`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		projectDir, err := project.ResolveProjectDir(statusDir)
 		if err != nil {
@@ -206,7 +203,6 @@ func renderStatus(out io.Writer, projectDir string, asJSON bool) error {
 	fmt.Fprintln(out, "  sm list                 # list installed skills")
 	fmt.Fprintln(out, "  sm doctor               # environment check")
 
-	printAivoStatusTo(out)
 	return nil
 }
 
@@ -281,31 +277,6 @@ func isOrphanSkillPath(skillAbs string) bool {
 	}
 	// only count paths inside registry skills tree
 	return pathInside(skillAbs, filepath.Join(RegistryDir, "skills"))
-}
-
-func printAivoStatus() {
-	printAivoStatusTo(os.Stdout)
-}
-
-func printAivoStatusTo(out io.Writer) {
-	info := aivo.Detect()
-	if !info.Installed {
-		return
-	}
-
-	fmt.Fprintln(out)
-	fmt.Fprintf(out, "aivo: %s (%s)\n", info.Path, info.Version)
-
-	active := aivo.GetActiveKey()
-	if active != nil {
-		fmt.Fprintf(out, "  Active key: %s → %s\n", active.Name, active.BaseURL)
-	}
-
-	stats := aivo.GetStats()
-	if stats != nil {
-		fmt.Fprintf(out, "  Usage: %s tokens, %d sessions, %d models\n",
-			formatTokenCount(stats.TotalTokens), stats.Sessions, stats.Models)
-	}
 }
 
 func formatTokenCount(n int64) string {

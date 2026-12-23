@@ -31,6 +31,7 @@ func readSkill(t *testing.T, dir string) string {
 }
 
 func TestApplyStagesAndCommitsAllTargets(t *testing.T) {
+	t.Parallel()
 	sources := t.TempDir()
 	destinations := t.TempDir()
 	firstSource := writeTree(t, sources, "first", "first-new")
@@ -74,6 +75,7 @@ func TestApplyStagesAndCommitsAllTargets(t *testing.T) {
 }
 
 func TestApplyValidationFailureLeavesEveryDestinationUntouched(t *testing.T) {
+	t.Parallel()
 	sources := t.TempDir()
 	destinations := t.TempDir()
 	firstSource := writeTree(t, sources, "first", "first-new")
@@ -107,6 +109,7 @@ func TestApplyValidationFailureLeavesEveryDestinationUntouched(t *testing.T) {
 }
 
 func TestApplyCommitFailureRollsBackEarlierDestination(t *testing.T) {
+	t.Parallel()
 	sources := t.TempDir()
 	destinations := t.TempDir()
 	firstSource := writeTree(t, sources, "first", "first-new")
@@ -144,6 +147,7 @@ func TestApplyCommitFailureRollsBackEarlierDestination(t *testing.T) {
 }
 
 func TestRollbackPreservesUnrestoredOriginal(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	old := writeTree(t, dir, "saved", "original")
 	dest := writeTree(t, dir, "blocked", "other")
@@ -162,6 +166,7 @@ func TestRollbackPreservesUnrestoredOriginal(t *testing.T) {
 }
 
 func TestApplyRejectsOverlappingDestinations(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	source := writeTree(t, root, "source", "content")
 	parent := filepath.Join(root, "dest")
@@ -174,6 +179,7 @@ func TestApplyRejectsOverlappingDestinations(t *testing.T) {
 }
 
 func TestApplyRejectsInvalidTargetsAndCleansUpPrepareFailure(t *testing.T) {
+	t.Parallel()
 	if count, err := Apply(nil, Hooks{}); err != nil || count != 0 {
 		t.Fatalf("empty Apply = %d, %v", count, err)
 	}
@@ -202,6 +208,7 @@ func TestApplyRejectsInvalidTargetsAndCleansUpPrepareFailure(t *testing.T) {
 }
 
 func TestApplyRejectsDuplicateDestinations(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	source := writeTree(t, root, "source", "content")
 	destination := filepath.Join(root, "destination")

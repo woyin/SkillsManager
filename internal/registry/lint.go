@@ -51,20 +51,21 @@ const (
 // skillDir 为注册表内的相对路径（如 "global/my-skill"）。
 // 返回的 LintResult 始终非 nil。
 func (r *Registry) LintSkill(skillDir string) *LintResult {
-	res := &LintResult{SkillDir: skillDir}
 	abs := filepath.Join(r.skillsDir(), skillDir)
 	skillMD := filepath.Join(abs, "SKILL.md")
+	data, err := os.ReadFile(skillMD)
+	return lintSkillData(skillDir, data, err == nil)
+}
 
-	fm := parseSkillFrontmatter(skillMD)
-	// parseSkillFrontmatter 在文件缺失/读取失败时返回零值；
-	// 这里通过判断 name 与 description 同时为空来识别"未解析到 frontmatter"。
-	if fm.Name == "" && fm.Description == "" {
-		// 区分"文件不存在"与"存在但无 frontmatter"。
-		if _, err := os.Stat(skillMD); err != nil {
-			res.Findings = append(res.Findings, LintFinding{LintError, "missing SKILL.md"})
-			return res
-		}
+// lintSkillData 基于已读取的 SKILL.md 内容做 frontmatter 校验。
+// exists 标识文件是否存在/可读；不存在时记录 "missing SKILL.md"。
+func lintSkillData(skillDir string, data []byte, exists bool) *LintResult {
+	res := &LintResult{SkillDir: skillDir}
+	if !exists {
+		res.Findings = append(res.Findings, LintFinding{LintError, "missing SKILL.md"})
+		return res
 	}
+	fm := parseFrontmatterBytes(data)
 
 	if fm.Name == "" {
 		res.Findings = append(res.Findings, LintFinding{LintError, "frontmatter missing required field: name"})

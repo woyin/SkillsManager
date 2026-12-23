@@ -42,18 +42,28 @@ type SkillScore struct {
 // ScoreSkill 对 skillDir（注册表内相对路径，如 "global/my-skill"）评分。
 // 纯读，无副作用。SKILL.md 缺失时返回全 0 分 + note。
 func (r *Registry) ScoreSkill(skillDir string) *SkillScore {
-	s := &SkillScore{Breakdown: make(map[string]int, 4)}
+	s, _ := r.EvaluateSkill(skillDir)
+	return s
+}
+
+// EvaluateSkill 只读取一次 SKILL.md，同时计算评分与 lint 结果。
+// 返回的 SkillScore 与 LintResult 均非 nil。
+func (r *Registry) EvaluateSkill(skillDir string) (*SkillScore, *LintResult) {
 	abs := filepath.Join(r.skillsDir(), skillDir)
 	skillMD := filepath.Join(abs, "SKILL.md")
 
 	data, err := os.ReadFile(skillMD)
 	if err != nil {
+		s := &SkillScore{Breakdown: make(map[string]int, 4)}
 		s.Notes = append(s.Notes, "missing SKILL.md")
-		return s
+		lint := lintSkillData(skillDir, nil, false)
+		return s, lint
 	}
 
-	// ── frontmatter（35）：复用 LintSkill 的 findings，按级别扣分。
-	lint := r.LintSkill(skillDir)
+	lint := lintSkillData(skillDir, data, true)
+	s := &SkillScore{Breakdown: make(map[string]int, 4)}
+
+	// ── frontmatter（35）：复用 lint findings，按级别扣分。
 	fm := scoreFrontmatterMax
 	for _, f := range lint.Findings {
 		switch f.Level {
@@ -89,7 +99,7 @@ func (r *Registry) ScoreSkill(skillDir string) *SkillScore {
 	for _, v := range s.Breakdown {
 		s.Total += v
 	}
-	return s
+	return s, lint
 }
 
 // extractBody 从 SKILL.md 原始字节中切出 frontmatter 之后的正文。

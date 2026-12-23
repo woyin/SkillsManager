@@ -11,6 +11,7 @@ import (
 )
 
 func TestKeyIncludesRefWithoutChangingLegacyShape(t *testing.T) {
+	t.Parallel()
 	if got, want := Key("source", ""), "41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d"; got != want {
 		t.Fatalf("Key(source, empty ref) = %s, want %s", got, want)
 	}
@@ -23,6 +24,7 @@ func TestKeyIncludesRefWithoutChangingLegacyShape(t *testing.T) {
 }
 
 func TestAcquireWritesMetadataAndReusesCache(t *testing.T) {
+	t.Parallel()
 	repo := makeRepo(t, "cache-hit")
 	store := New(t.TempDir())
 	source := "file://" + repo
@@ -62,6 +64,7 @@ func TestAcquireWritesMetadataAndReusesCache(t *testing.T) {
 }
 
 func TestAcquireOfflineOnlyUsesExactKey(t *testing.T) {
+	t.Parallel()
 	repo := makeRepo(t, "offline")
 	store := New(t.TempDir())
 	source := "file://" + repo
@@ -124,6 +127,7 @@ exit 0
 }
 
 func TestMetadataRoundTrip(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "nested", "meta.json")
 	want := Metadata{Source: "https://example.invalid/repo", Ref: "main", Commit: "abc", CreatedAt: mustTime("2025-01-02T03:04:05Z")}
 	if err := WriteMetadata(path, want); err != nil {
@@ -147,6 +151,7 @@ func TestMetadataRoundTrip(t *testing.T) {
 }
 
 func TestAcquireNilStoreFailsWithoutFilesystemWork(t *testing.T) {
+	t.Parallel()
 	var store *Store
 	if _, err := store.Acquire("https://example.invalid/repo", "", false); err == nil {
 		t.Fatal("nil Store Acquire should fail")
@@ -154,6 +159,7 @@ func TestAcquireNilStoreFailsWithoutFilesystemWork(t *testing.T) {
 }
 
 func TestAcquireCacheHitBackfillsMissingCommit(t *testing.T) {
+	t.Parallel()
 	repo := makeRepo(t, "missing-commit")
 	store := New(t.TempDir())
 	source := "file://" + repo
@@ -176,6 +182,7 @@ func TestAcquireCacheHitBackfillsMissingCommit(t *testing.T) {
 }
 
 func TestReadMetadataRejectsMalformedJSON(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "meta.json")
 	if err := os.WriteFile(path, []byte("not json"), 0644); err != nil {
 		t.Fatal(err)
@@ -186,6 +193,7 @@ func TestReadMetadataRejectsMalformedJSON(t *testing.T) {
 }
 
 func TestConvenienceFunctionsAndMetadataWriteFailure(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	cachePath, metadataPath := Paths(dataDir, "source", "main")
 	if cachePath == "" || metadataPath == "" {
@@ -208,6 +216,7 @@ func TestConvenienceFunctionsAndMetadataWriteFailure(t *testing.T) {
 }
 
 func TestAcquireRemovesCheckoutWhenMetadataCannotBeWritten(t *testing.T) {
+	t.Parallel()
 	repo := makeRepo(t, "metadata-write-failure")
 	dataDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dataDir, "sources-meta"), []byte("file"), 0644); err != nil {
@@ -326,6 +335,7 @@ exit 0
 // stays on one filesystem.  Staging in os.TempDir() broke whenever TMPDIR was
 // a different mount than the data directory (EXDEV).
 func TestCloneStagesInsideCacheRoot(t *testing.T) {
+	t.Parallel()
 	repo := makeRepo(t, "staging-root")
 	store := New(t.TempDir())
 	root := store.sourcesDir()
@@ -353,6 +363,7 @@ func TestCloneStagesInsideCacheRoot(t *testing.T) {
 // staging directory and that the cache root only holds keyed checkouts
 // afterwards.
 func TestAcquireLeavesNoStagingResidue(t *testing.T) {
+	t.Parallel()
 	repo := makeRepo(t, "no-residue")
 	store := New(t.TempDir())
 	source := "file://" + repo
@@ -404,6 +415,7 @@ func TestAcquireCleansStagingOnCloneFailure(t *testing.T) {
 // TestStagingDirIsNotMistakenForACacheEntry proves a leftover staging directory
 // (for example from an interrupted run) never satisfies a cache lookup.
 func TestStagingDirIsNotMistakenForACacheEntry(t *testing.T) {
+	t.Parallel()
 	repo := makeRepo(t, "staging-not-a-hit")
 	store := New(t.TempDir())
 	source := "file://" + repo

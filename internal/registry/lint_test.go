@@ -20,6 +20,7 @@ func writeSkillMDAt(t *testing.T, reg *Registry, category, name, content string)
 }
 
 func TestLintSkillCompliant(t *testing.T) {
+	t.Parallel()
 	reg := New(t.TempDir())
 	writeSkillMDAt(t, reg, "global", "good",
 		"---\nname: good\ndescription: This is a sufficiently long description for the skill.\n---\n# Good\n")
@@ -30,6 +31,7 @@ func TestLintSkillCompliant(t *testing.T) {
 }
 
 func TestLintSkillMissingFile(t *testing.T) {
+	t.Parallel()
 	reg := New(t.TempDir())
 	res := reg.LintSkill(filepath.Join("global", "ghost"))
 	if !res.HasErrors() {
@@ -38,6 +40,7 @@ func TestLintSkillMissingFile(t *testing.T) {
 }
 
 func TestLintSkillMissingName(t *testing.T) {
+	t.Parallel()
 	reg := New(t.TempDir())
 	writeSkillMDAt(t, reg, "global", "noname",
 		"---\ndescription: some description that is long enough for the rule.\n---\n")
@@ -48,6 +51,7 @@ func TestLintSkillMissingName(t *testing.T) {
 }
 
 func TestLintSkillMissingDescription(t *testing.T) {
+	t.Parallel()
 	reg := New(t.TempDir())
 	writeSkillMDAt(t, reg, "global", "nodesc",
 		"---\nname: nodesc\n---\n")
@@ -58,6 +62,7 @@ func TestLintSkillMissingDescription(t *testing.T) {
 }
 
 func TestLintSkillShortDescription(t *testing.T) {
+	t.Parallel()
 	reg := New(t.TempDir())
 	writeSkillMDAt(t, reg, "global", "short",
 		"---\nname: short\ndescription: too short\n---\n")
@@ -68,6 +73,7 @@ func TestLintSkillShortDescription(t *testing.T) {
 }
 
 func TestLintSkillInvalidName(t *testing.T) {
+	t.Parallel()
 	reg := New(t.TempDir())
 	writeSkillMDAt(t, reg, "global", "bad",
 		"---\nname: Bad Name!\ndescription: some description that is long enough for the rule.\n---\n")
@@ -78,6 +84,7 @@ func TestLintSkillInvalidName(t *testing.T) {
 }
 
 func TestIsValidSkillName(t *testing.T) {
+	t.Parallel()
 	cases := map[string]bool{
 		"good-name":   true,
 		"name123":     true,

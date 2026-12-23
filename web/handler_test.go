@@ -424,27 +424,6 @@ func TestHandleTools(t *testing.T) {
 	}
 }
 
-func TestHandleAivo(t *testing.T) {
-	dir := t.TempDir()
-	handler := NewHandler(registry.New(filepath.Join(dir, "registry")), nil)
-
-	req := httptest.NewRequest(http.MethodGet, "/api/aivo", nil)
-	rec := httptest.NewRecorder()
-	handler.handleAivo(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("Expected 200, got %d", rec.Code)
-	}
-
-	var resp map[string]any
-	if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
-		t.Fatalf("Decode failed: %v", err)
-	}
-	if _, ok := resp["installed"]; !ok {
-		t.Error("Response missing 'installed' field")
-	}
-}
-
 func TestRegisterRoutes(t *testing.T) {
 	dir := t.TempDir()
 	handler := NewHandler(registry.New(filepath.Join(dir, "registry")), nil)
@@ -461,7 +440,6 @@ func TestRegisterRoutes(t *testing.T) {
 		{"/api/projects", http.MethodGet},
 		{"/api/history", http.MethodGet},
 		{"/api/tools", http.MethodGet},
-		{"/api/aivo", http.MethodGet},
 		{"/api/check", http.MethodGet},
 		{"/api/profiles", http.MethodGet},
 		{"/api/skill", http.MethodGet},

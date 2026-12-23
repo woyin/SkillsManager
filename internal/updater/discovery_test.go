@@ -87,6 +87,7 @@ func discLinkAll(t *testing.T, projectDir, name, target string) {
 // 覆盖四类目标与两类跳过：受管 symlink → git/origin，copy 实体 → 查 registry 原件，
 // 无 git 无 origin → 孤儿，不受管 symlink → 不收集。
 func TestDiscoverInstalledTargetsClassifiesInstalledEntries(t *testing.T) {
+	t.Parallel()
 	root := discTempRoot(t)
 	registryDir := filepath.Join(root, "registry")
 	dataDir := filepath.Join(root, "data")
@@ -163,6 +164,7 @@ func TestDiscoverInstalledTargetsClassifiesInstalledEntries(t *testing.T) {
 }
 
 func TestLegacyRefAndMissingNamesAcrossScopes(t *testing.T) {
+	t.Parallel()
 	root := discTempRoot(t)
 	opts := Options{RegistryDir: filepath.Join(root, "registry"), DataDir: filepath.Join(root, "data")}
 	src := filepath.Join(opts.RegistryDir, "skills/global/demo")
@@ -185,6 +187,7 @@ func TestLegacyRefAndMissingNamesAcrossScopes(t *testing.T) {
 
 // TestDiscoverInstalledTargetsNamesFilter 只收集按名指定的技能。
 func TestDiscoverInstalledTargetsNamesFilter(t *testing.T) {
+	t.Parallel()
 	root := discTempRoot(t)
 	registryDir := filepath.Join(root, "registry")
 	projectDir := filepath.Join(root, "project")
@@ -218,6 +221,7 @@ func TestDiscoverInstalledTargetsNamesFilter(t *testing.T) {
 // TestDiscoverInstalledTargetsWellKnownEliminatesOrphan 验证锁文件里的
 // Well-Known Source 技能进入 WellKnownSkills，并从孤儿列表中移除。
 func TestDiscoverInstalledTargetsWellKnownEliminatesOrphan(t *testing.T) {
+	t.Parallel()
 	root := discTempRoot(t)
 	projectDir := filepath.Join(root, "project")
 	registryDir := filepath.Join(root, "registry")
@@ -257,6 +261,7 @@ func TestDiscoverInstalledTargetsWellKnownEliminatesOrphan(t *testing.T) {
 // TestDiscoverInstalledTargetsReportsUnreadableDir 验证扫描失败被记录为诊断、
 // 不中断发现（保留既有跳过行为）。
 func TestDiscoverInstalledTargetsReportsUnreadableDir(t *testing.T) {
+	t.Parallel()
 	root := discTempRoot(t)
 	projectDir := filepath.Join(root, "project")
 	dirs := discProjectDirs(t, projectDir)
@@ -292,6 +297,7 @@ func TestDiscoverInstalledTargetsReportsUnreadableDir(t *testing.T) {
 
 // TestNearestGitRepo 覆盖上界、跨越 root 与无 .git 三种情形。
 func TestNearestGitRepo(t *testing.T) {
+	t.Parallel()
 	root := discTempRoot(t)
 	bounded := filepath.Join(root, "bounded")
 	repo := filepath.Join(bounded, "skills", "a")
@@ -322,6 +328,7 @@ func TestNearestGitRepo(t *testing.T) {
 
 // TestPathInside 覆盖包含判定与 "../" 前缀陷阱。
 func TestPathInside(t *testing.T) {
+	t.Parallel()
 	root := discTempRoot(t)
 	inside := filepath.Join(root, "a", "b")
 	if err := os.MkdirAll(inside, 0755); err != nil {

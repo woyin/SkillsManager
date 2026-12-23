@@ -12,8 +12,10 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite" // 纯 Go 的 SQLite 驱动，注册为 "sqlite"
@@ -51,8 +53,13 @@ func Open(dbPath string) (*DB, error) {
 		return nil, err
 	}
 
+	dsn, err := buildDSN(dbPath)
+	if err != nil {
+		return nil, err
+	}
+
 	// modernc.org/sqlite 是纯 Go 驱动，注册名 "sqlite"。
-	db, err := sql.Open("sqlite", dbPath)
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
 	}
@@ -61,15 +68,8 @@ func Open(dbPath string) (*DB, error) {
 	// 不必串行在单一连接上。写入仍由 busy_timeout 保护。
 	db.SetMaxOpenConns(4)
 
-	// 针对工作负载的 pragma 调优：
-	//   WAL          —— 写前日志不阻塞读者；
-	//   NORMAL       —— 在 WAL 下用少量崩溃耐久度换取大幅写入加速；
-	//   busy_timeout —— 让并发写者等待而非立即报错。
-	if err := applyPragmas(db); err != nil {
-		db.Close()
-		return nil, err
-	}
-
+	// pragma 通过连接 URI 的 _pragma 参数传入，使连接池中每个新连接
+	// （MaxOpenConns=4）都自动继承，而非仅首条连接生效。
 	if err := initSchema(db); err != nil {
 		db.Close()
 		return nil, err
@@ -78,22 +78,29 @@ func Open(dbPath string) (*DB, error) {
 	return &DB{db: db}, nil
 }
 
-// applyPragmas 配置连接的并发与写入性能。
-// journal_mode=WAL 会持久化到数据库文件（只需设一次）；其余为每连接级，
-// 重复应用无副作用。
-func applyPragmas(db *sql.DB) error {
-	pragmas := []string{
-		"PRAGMA journal_mode=WAL",
-		"PRAGMA synchronous=NORMAL",
-		"PRAGMA busy_timeout=5000",
-		"PRAGMA foreign_keys=ON",
+// dsnPragmas 是每个连接都要继承的连接级 pragma 查询串。
+const dsnPragmas = "_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-8000)"
+
+// buildDSN 构造 modernc.org/sqlite 可解析的 file URI，使连接池中的每条
+// 连接都继承 pragma；通过 url.URL 转义路径中的特殊字符（空格、?、# 等）。
+// 内存库（":memory:"）保持可用。
+func buildDSN(dbPath string) (string, error) {
+	if dbPath == ":memory:" {
+		return "file::memory:?cache=shared&" + dsnPragmas, nil
 	}
-	for _, p := range pragmas {
-		if _, err := db.Exec(p); err != nil {
-			return err
-		}
+	if strings.HasPrefix(dbPath, "file:") {
+		return dbPath, nil
 	}
-	return nil
+	abs, err := filepath.Abs(dbPath)
+	if err != nil {
+		return "", err
+	}
+	u := url.URL{
+		Scheme:   "file",
+		Path:     abs,
+		RawQuery: dsnPragmas,
+	}
+	return u.String(), nil
 }
 
 // Close 关闭底层数据库连接。
@@ -121,7 +128,9 @@ func initSchema(db *sql.DB) error {
 		extra_skills   TEXT,
 		extra_mcp      TEXT,
 		last_installed DATETIME
-	);`
+	);
+	CREATE INDEX IF NOT EXISTS idx_installations_project_time ON installations(project_path, installed_at DESC);
+	CREATE INDEX IF NOT EXISTS idx_installations_time ON installations(installed_at DESC);`
 	_, err := db.Exec(schema)
 	return err
 }

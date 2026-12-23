@@ -9,7 +9,6 @@
 //	/api/history   安装历史
 //	/api/check     完整性检查（失效/孤立符号链接、丢失项目）
 //	/api/tools     工具目录及安装状态
-//	/api/aivo      aivo 状态（若安装）
 //	/api/profiles  Profile 清单及成员校验状态
 //	/api/skill     单个技能详情（评分、Lint、Origin 与 SKILL.md 内容）
 //	/api/plan      指定项目的 Curation Plan 只读预览
@@ -20,8 +19,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"path/filepath"
+	"runtime"
+	"sync"
 
-	"github.com/woyin/skills-manager/internal/aivo"
 	"github.com/woyin/skills-manager/internal/db"
 	"github.com/woyin/skills-manager/internal/health"
 	"github.com/woyin/skills-manager/internal/registry"
@@ -31,6 +31,12 @@ import (
 //go:embed static/*
 var staticFiles embed.FS
 
+var (
+	indexHTMLOnce sync.Once
+	indexHTMLData []byte
+	indexHTMLErr  error
+)
+
 // Handler 提供内嵌仪表盘 UI 与 JSON REST API。
 type Handler struct {
 	registry       *registry.Registry
@@ -38,21 +44,7 @@ type Handler struct {
 	profilesDir    string
 	currentProject string
 	detectTools    func() []tool.Tool
-}
 
-// aivoResponse 是 /api/aivo 端点的返回载荷。
-type aivoResponse struct {
-	Installed     bool   `json:"installed"`
-	Version       string `json:"version"`
-	Path          string `json:"path"`
-	ActiveKey     string `json:"active_key,omitempty"`
-	ActiveModel   string `json:"active_model,omitempty"`
-	KeysCount     int    `json:"keys_count"`
-	HealthyKeys   int    `json:"healthy_keys"`
-	UnhealthyKeys int    `json:"unhealthy_keys"`
-	TotalTokens   int64  `json:"total_tokens,omitempty"`
-	Sessions      int    `json:"sessions,omitempty"`
-	Models        int    `json:"models,omitempty"`
 }
 
 // skillQualitySummary 是注册表总览中单个技能的质量与来源摘要。
@@ -112,7 +104,6 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/history", h.handleHistory)
 	mux.HandleFunc("/api/check", h.handleCheck)
 	mux.HandleFunc("/api/tools", h.handleTools)
-	mux.HandleFunc("/api/aivo", h.handleAivo)
 	mux.HandleFunc("/api/profiles", h.handleProfiles)
 	mux.HandleFunc("/api/skill", h.handleSkill)
 	mux.HandleFunc("/api/plan", h.handlePlan)
@@ -136,33 +127,24 @@ func (h *Handler) handleIndex(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	data, err := staticFiles.ReadFile("static/index.html")
-	if err != nil {
+	indexHTMLOnce.Do(func() {
+		indexHTMLData, indexHTMLErr = staticFiles.ReadFile("static/index.html")
+	})
+	if indexHTMLErr != nil {
 		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "text/html")
-	w.Write(data)
+	w.Write(indexHTMLData)
 }
 
 // handleRegistry 聚合 registry 的技能/MCP 名称与详情，一次性返回给前端。
 // 空切片归一化为 []（而非 null），方便前端解构。
+// 性能：仅遍历一次 SkillDetails / MCPDetails 并从中派生名称集合，
+// 并以并发 worker + 单次文件读取（EvaluateSkill）聚合质量摘要。
 func (h *Handler) handleRegistry(w http.ResponseWriter, r *http.Request) {
 	if !requireGET(w, r) {
 		return
-	}
-	skills, err := h.registry.ListSkills()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "listing skills: "+err.Error())
-		return
-	}
-	mcps, err := h.registry.ListMCP()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "listing mcp: "+err.Error())
-		return
-	}
-	if mcps == nil {
-		mcps = []string{}
 	}
 	skillDetails, err := h.registry.ListSkillDetails()
 	if err != nil {
@@ -178,22 +160,85 @@ func (h *Handler) handleRegistry(w http.ResponseWriter, r *http.Request) {
 		mcpDetails = []registry.ItemDetail{}
 	}
 
-	quality := make(map[string]skillQualitySummary)
+	type evalTask struct {
+		key  string
+		rel  string
+		path string
+	}
+
+	skills := make(map[string][]string, len(skillDetails))
+	var tasks []evalTask
 	for cat, items := range skillDetails {
+		names := make([]string, 0, len(items))
 		for _, item := range items {
-			rel := filepath.Join(cat, item.Name)
-			score := h.registry.ScoreSkill(rel)
-			lint := h.registry.LintSkill(rel)
-			origin := h.registry.ReadOrigin(item.Path)
-			errCount, warnCount := countLintFindings(lint)
-			quality[cat+"/"+item.Name] = skillQualitySummary{
-				Score:       score.Total,
-				Errors:      errCount,
-				Warnings:    warnCount,
-				UpdateClass: string(origin.Class),
-				SourceKind:  string(origin.Origin.SourceKind),
-				RefKind:     string(origin.Origin.RefKind),
+			names = append(names, item.Name)
+			tasks = append(tasks, evalTask{
+				key:  cat + "/" + item.Name,
+				rel:  filepath.Join(cat, item.Name),
+				path: item.Path,
+			})
+		}
+		skills[cat] = names
+	}
+
+	mcps := make([]string, 0, len(mcpDetails))
+	for _, item := range mcpDetails {
+		mcps = append(mcps, item.Name)
+	}
+
+	quality := make(map[string]skillQualitySummary, len(tasks))
+	if len(tasks) > 0 {
+		results := make([]skillQualitySummary, len(tasks))
+		workers := runtime.GOMAXPROCS(0)
+		if workers > len(tasks) {
+			workers = len(tasks)
+		}
+		if workers <= 1 {
+			for i, t := range tasks {
+				score, lint := h.registry.EvaluateSkill(t.rel)
+				origin := h.registry.ReadOrigin(t.path)
+				errCount, warnCount := countLintFindings(lint)
+				results[i] = skillQualitySummary{
+					Score:       score.Total,
+					Errors:      errCount,
+					Warnings:    warnCount,
+					UpdateClass: string(origin.Class),
+					SourceKind:  string(origin.Origin.SourceKind),
+					RefKind:     string(origin.Origin.RefKind),
+				}
 			}
+		} else {
+			jobs := make(chan int, len(tasks))
+			for i := range tasks {
+				jobs <- i
+			}
+			close(jobs)
+
+			var wg sync.WaitGroup
+			wg.Add(workers)
+			for w := 0; w < workers; w++ {
+				go func() {
+					defer wg.Done()
+					for i := range jobs {
+						t := tasks[i]
+						score, lint := h.registry.EvaluateSkill(t.rel)
+						origin := h.registry.ReadOrigin(t.path)
+						errCount, warnCount := countLintFindings(lint)
+						results[i] = skillQualitySummary{
+							Score:       score.Total,
+							Errors:      errCount,
+							Warnings:    warnCount,
+							UpdateClass: string(origin.Class),
+							SourceKind:  string(origin.Origin.SourceKind),
+							RefKind:     string(origin.Origin.RefKind),
+						}
+					}
+				}()
+			}
+			wg.Wait()
+		}
+		for i, t := range tasks {
+			quality[t.key] = results[i]
 		}
 	}
 
@@ -312,54 +357,6 @@ func (h *Handler) handleTools(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, result)
-}
-
-// handleAivo 返回 aivo 的安装信息与当前激活的 API key/模型；未安装时仅
-// 返回安装状态字段。
-func (h *Handler) handleAivo(w http.ResponseWriter, r *http.Request) {
-	if !requireGET(w, r) {
-		return
-	}
-	info := aivo.Detect()
-
-	resp := aivoResponse{
-		Installed: info.Installed,
-		Version:   info.Version,
-		Path:      info.Path,
-	}
-
-	if !info.Installed {
-		writeJSON(w, resp)
-		return
-	}
-
-	keys := aivo.ListKeys()
-	active := aivo.ActiveKeyFromKeys(keys)
-	if active != nil {
-		resp.ActiveKey = active.Name
-		resp.ActiveModel = active.BaseURL
-	}
-
-	resp.KeysCount = len(keys)
-
-	healthy, unhealthy := 0, 0
-	for _, k := range keys {
-		if k.PingOK != nil && *k.PingOK {
-			healthy++
-		} else {
-			unhealthy++
-		}
-	}
-	resp.HealthyKeys = healthy
-	resp.UnhealthyKeys = unhealthy
-
-	if stats := aivo.GetStats(); stats != nil {
-		resp.TotalTokens = stats.TotalTokens
-		resp.Sessions = stats.Sessions
-		resp.Models = stats.Models
-	}
-
-	writeJSON(w, resp)
 }
 
 func writeJSON(w http.ResponseWriter, data any) {

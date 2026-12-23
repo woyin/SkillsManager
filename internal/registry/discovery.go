@@ -11,7 +11,9 @@
 package registry
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -124,12 +126,7 @@ func DiscoverSkillsWithOptions(dir string, opts DiscoverOptions) ([]DiscoveredSk
 func discoverInContainers(dir string, lockedSkillNames []string, seen map[string]bool, skills *[]DiscoveredSkill) {
 	for _, container := range skillContainerDirs {
 		containerPath := filepath.Join(dir, container)
-		// 仅当容器目录存在才进入；os.Stat 比 ReadDir 更廉价，能在
-		// 大多数容器（通常不存在）的情况下提前短路。
-		if _, err := os.Stat(containerPath); err != nil {
-			continue
-		}
-
+		// os.ReadDir 对不存在的目录直接返回 ENOENT，省去一次额外的 Stat。
 		entries, err := os.ReadDir(containerPath)
 		if err != nil {
 			continue
@@ -208,10 +205,10 @@ func discoverRootSkill(dir string, lockedSkillNames []string, seen map[string]bo
 	if seen["."] {
 		return
 	}
-	if _, err := os.Stat(rootMD); err != nil {
+	fm, ok := parseSkillFrontmatterIfExists(rootMD)
+	if !ok {
 		return
 	}
-	fm := parseSkillFrontmatter(rootMD)
 	name := usableSkillName(fm.Name, filepath.Base(dir))
 	if seen[name] {
 		return
@@ -288,10 +285,10 @@ func discoverFullDepth(root string, lockedSkillNames []string, seen map[string]b
 // 廉价的 Stat 让我们避免昂贵的 ReadFile 打开/关闭开销。
 func tryAddSkill(sourceRoot, skillDir, name, pluginName string, lockedSkillNames []string, seen map[string]bool, skills *[]DiscoveredSkill) {
 	skillMD := filepath.Join(skillDir, "SKILL.md")
-	if _, err := os.Stat(skillMD); err != nil {
+	fm, ok := parseSkillFrontmatterIfExists(skillMD)
+	if !ok {
 		return
 	}
-	fm := parseSkillFrontmatter(skillMD)
 	name = usableSkillName(fm.Name, name)
 	if isInstalledProjectSkill(sourceRoot, skillDir, name, lockedSkillNames) {
 		return
@@ -308,6 +305,45 @@ func tryAddSkill(sourceRoot, skillDir, name, pluginName string, lockedSkillNames
 		PluginName:  pluginName,
 		Internal:    fm.Internal,
 	})
+}
+
+// parseSkillFrontmatterIfExists 在单次 open 内完成存在性检查与 frontmatter
+// 解析，避免先 os.Stat 再 open 的重复系统调用。第二个返回值表示文件是否
+// 可打开；文件存在但读取失败时仍返回零值（与原 Stat+parse 行为一致）。
+func parseSkillFrontmatterIfExists(skillMDPath string) (skillFrontmatter, bool) {
+	f, err := os.Open(skillMDPath)
+	if err != nil {
+		return skillFrontmatter{}, false
+	}
+	bufPtr := frontmatterBufPool.Get().(*[]byte)
+	defer frontmatterBufPool.Put(bufPtr)
+	buf := *bufPtr
+
+	n, readErr := io.ReadFull(f, buf)
+	complete := readErr == io.EOF || readErr == io.ErrUnexpectedEOF
+	if readErr != nil && !complete {
+		_ = f.Close()
+		return skillFrontmatter{}, true
+	}
+	if complete {
+		_ = f.Close()
+		return parseFrontmatterBytes(buf[:n]), true
+	}
+
+	prefix := buf[:n]
+	if bytes.HasPrefix(prefix, []byte("---")) {
+		if bytes.Contains(prefix[3:], []byte("\n---")) {
+			_ = f.Close()
+			return parseFrontmatterBytes(prefix), true
+		}
+	}
+
+	_ = f.Close()
+	data, err := os.ReadFile(skillMDPath)
+	if err != nil {
+		return skillFrontmatter{}, true
+	}
+	return parseFrontmatterBytes(data), true
 }
 
 // loadLockedProjectSkillNames reads the source repository's local lockfile.

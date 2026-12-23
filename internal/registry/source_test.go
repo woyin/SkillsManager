@@ -8,6 +8,7 @@ import (
 )
 
 func TestIsGitURLExtended(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		source string
 		want   bool
@@ -43,6 +44,7 @@ func TestIsGitURLExtended(t *testing.T) {
 }
 
 func TestParseTreeURL(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		source      string
 		wantRepo    string
@@ -99,6 +101,7 @@ func TestParseTreeURL(t *testing.T) {
 }
 
 func TestNormalizeGitURLEnhanced(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		source string
 		want   string
@@ -119,6 +122,7 @@ func TestNormalizeGitURLEnhanced(t *testing.T) {
 }
 
 func TestSkillNameFromPathEnhanced(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		source string
 		want   string
@@ -141,6 +145,7 @@ func TestSkillNameFromPathEnhanced(t *testing.T) {
 }
 
 func TestDiscoverSkills(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 
 	// Create a skill in skills/ subdirectory
@@ -189,6 +194,7 @@ description: TypeScript coding standards
 }
 
 func TestDiscoverSkillsRootLevel(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 
 	// Create SKILL.md at root
@@ -210,6 +216,7 @@ description: A root-level skill
 }
 
 func TestDiscoverSkillsCatalogLayout(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 
 	// Create catalog layout: skills/category/name/SKILL.md
@@ -240,6 +247,7 @@ description: CSS best practices
 }
 
 func TestDiscoverSkillsEmpty(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	skills, err := DiscoverSkills(tmpDir)
 	if err != nil {
@@ -251,6 +259,7 @@ func TestDiscoverSkillsEmpty(t *testing.T) {
 }
 
 func TestParseSourceShorthandWithSkillFilter(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name      string
 		input     string
@@ -295,6 +304,7 @@ func TestParseSourceShorthandWithSkillFilter(t *testing.T) {
 }
 
 func TestSanitizeSubpath(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		input string
 		want  string
@@ -316,6 +326,7 @@ func TestSanitizeSubpath(t *testing.T) {
 }
 
 func TestSanitizeMetadata(t *testing.T) {
+	t.Parallel()
 	// ANSI escape sequences should be stripped
 	evil := "\x1b[31mred\x1b[0m text"
 	got := SanitizeMetadata(evil)
@@ -342,6 +353,7 @@ func TestSanitizeMetadata(t *testing.T) {
 // TestLooksLikeGitSource verifies the fragment-parsing gate so that a '#' is
 // only treated as a ref delimiter for git-like sources.
 func TestLooksLikeGitSource(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		input string
 		want  bool
@@ -369,6 +381,7 @@ func TestLooksLikeGitSource(t *testing.T) {
 
 // TestDecodeFragmentValue verifies URL-decoding of #fragment ref/skill values.
 func TestDecodeFragmentValue(t *testing.T) {
+	t.Parallel()
 	cases := map[string]string{
 		"feat%2Fthing": "feat/thing",
 		"main":         "main",
@@ -387,6 +400,7 @@ func TestDecodeFragmentValue(t *testing.T) {
 // TestParseSourceNonGitHashLiteral verifies that a '#' in a non-git source is
 // kept literal (not parsed as a ref delimiter).
 func TestParseSourceNonGitHashLiteral(t *testing.T) {
+	t.Parallel()
 	// "hello#world" is not a git source and not a local path, so it falls
 	// through to the raw-URL fallback with the '#' intact.
 	ps := ParseSource("hello#world")

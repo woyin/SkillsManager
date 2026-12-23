@@ -2,6 +2,7 @@ package backup
 
 import (
 	"archive/tar"
+	"bufio"
 	"compress/gzip"
 	"errors"
 	"fmt"
@@ -18,6 +19,7 @@ type restoreEntry struct {
 type restorePlan struct {
 	files    []restoreEntry
 	database *restoreEntry
+	buf      []byte
 }
 
 // Preview validates all archive entries, including SQLite, without touching live files.
@@ -129,12 +131,13 @@ func (m *Manager) stageRestore(path, dir string) (restorePlan, error) {
 		return plan, err
 	}
 	defer f.Close()
-	gz, err := gzip.NewReader(f)
+	gz, err := gzip.NewReader(bufio.NewReaderSize(f, 256<<10))
 	if err != nil {
 		return plan, err
 	}
 	defer gz.Close()
 	tr := tar.NewReader(gz)
+	plan.buf = make([]byte, copyBufferSize)
 	seen := map[string]bool{}
 	for {
 		h, err := tr.Next()
@@ -169,7 +172,7 @@ func (m *Manager) stageRestore(path, dir string) (restorePlan, error) {
 		if err != nil {
 			return plan, err
 		}
-		_, err = io.Copy(file, tr)
+		_, err = io.CopyBuffer(file, tr, plan.buf)
 		if err = errors.Join(err, file.Close()); err != nil {
 			return plan, err
 		}
@@ -253,7 +256,7 @@ func (p restorePlan) commit() (err error) {
 		undo = append(undo, func() error { return os.Remove(dir) })
 		next := filepath.Join(dir, "next")
 		old := filepath.Join(dir, "old")
-		if err = entry.write(next); err != nil {
+		if err = entry.write(next, p.buf); err != nil {
 			_ = os.Remove(next)
 			return err
 		}
@@ -289,7 +292,7 @@ func (p restorePlan) commit() (err error) {
 	return nil
 }
 
-func (e restoreEntry) write(path string) error {
+func (e restoreEntry) write(path string, buf []byte) error {
 	in, err := os.Open(e.source)
 	if err != nil {
 		return err
@@ -299,6 +302,9 @@ func (e restoreEntry) write(path string) error {
 	if err != nil {
 		return err
 	}
-	_, err = io.Copy(out, in)
+	if len(buf) == 0 {
+		buf = make([]byte, copyBufferSize)
+	}
+	_, err = io.CopyBuffer(out, in, buf)
 	return errors.Join(err, out.Sync(), out.Close())
 }

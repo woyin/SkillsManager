@@ -97,6 +97,7 @@ func TestHelperCrashProcess(t *testing.T) {
 // TestCrashDuringBackupPublishKeepsPreviousArchive：备份在写归档的中途被杀，
 // 不能发布半成品，也不能影响已有归档。
 func TestCrashDuringBackupPublishKeepsPreviousArchive(t *testing.T) {
+	t.Parallel()
 	crashAttempt(t, func(t *testing.T) error {
 		live := newCrashFixture(t)
 		seedSkills(t, live.registry, "old", crashFiles)
@@ -156,6 +157,7 @@ func TestCrashDuringBackupPublishKeepsPreviousArchive(t *testing.T) {
 // TestCrashMidRestoreFileReplacementIsRecoverable：恢复在多文件替换中途被杀，
 // 留下混合内容；必须能通过显式恢复 pre-restore 归档回到替换前的一致状态。
 func TestCrashMidRestoreFileReplacementIsRecoverable(t *testing.T) {
+	t.Parallel()
 	crashAttempt(t, func(t *testing.T) error {
 		live := newCrashFixture(t)
 		source := newCrashFixture(t)
@@ -204,6 +206,7 @@ func TestCrashMidRestoreFileReplacementIsRecoverable(t *testing.T) {
 // TestCrashDuringDatabaseCommitIsRecoverable：恢复在所有文件替换完成后、SQLite
 // 提交中途被杀；旧库可能被截断，恢复路径必须仍然收敛到一致状态。
 func TestCrashDuringDatabaseCommitIsRecoverable(t *testing.T) {
+	t.Parallel()
 	crashAttempt(t, func(t *testing.T) error {
 		live := newCrashFixture(t)
 		source := newCrashFixture(t)
@@ -287,6 +290,7 @@ func TestCrashDuringDatabaseCommitIsRecoverable(t *testing.T) {
 // 还留在同目录的 .sm-restore-* 暂存目录里。显式恢复 pre-restore 归档必须补回目标，
 // 且不会自动清理这些残留目录（清理必须是人工决定，见 docs/restore-crash.md）。
 func TestRestoreRecoversTargetLeftMissingByCrash(t *testing.T) {
+	t.Parallel()
 	live := newCrashFixture(t)
 	seedSkills(t, live.registry, "old", crashFiles)
 	seedMarker(t, filepath.Join(live.data, "sm.db"), 3, 0)
@@ -321,6 +325,7 @@ func TestRestoreRecoversTargetLeftMissingByCrash(t *testing.T) {
 // （部分新内容、部分旧内容、一个目标缺失且有残留暂存目录），再显式重跑同一个归档：
 // 这是崩溃后的"前进"恢复路径，必须收敛到归档的完整状态。
 func TestRestoreConvergesWhenReappliedToMixedState(t *testing.T) {
+	t.Parallel()
 	live := newCrashFixture(t)
 	source := newCrashFixture(t)
 	seedSkills(t, live.registry, "old", crashFiles)

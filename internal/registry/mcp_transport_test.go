@@ -17,6 +17,7 @@ func writeMCPDef(t *testing.T, dir, name, content string) string {
 }
 
 func TestMCPServerTransports(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	def := writeMCPDef(t, dir, "mixed", `{
 		"mcpServers": {
@@ -67,6 +68,7 @@ func TestMCPServerTransports(t *testing.T) {
 }
 
 func TestMCPServerTransportsErrors(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 
 	// 缺失文件。

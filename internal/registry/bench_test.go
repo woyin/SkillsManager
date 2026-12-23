@@ -8,6 +8,7 @@ package registry
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/woyin/skills-manager/internal/fsutil"
@@ -97,6 +98,54 @@ func BenchmarkParseFrontmatter(b *testing.B) {
 	dir := b.TempDir()
 	makeSkillRepo(b, dir, 1)
 	skillMD := filepath.Join(dir, "skills", skillName(0), "SKILL.md")
+
+	b.ResetTimer()
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		_ = parseSkillFrontmatter(skillMD)
+	}
+}
+
+// BenchmarkEvaluateSkill measures EvaluateSkill, which reads SKILL.md once
+// and computes both the heuristic score and the lint result.
+func BenchmarkEvaluateSkill(b *testing.B) {
+	reg := New(b.TempDir())
+	dir := filepath.Join(reg.skillsDir(), "global", "bench")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		b.Fatal(err)
+	}
+	body := "---\nname: bench\ndescription: A sufficiently long and clear description for triggering.\n---\n" +
+		"## Usage\n" + strings.Repeat("Do this step. ", 50) +
+		"\n## Examples\n" + strings.Repeat("Example here. ", 30) +
+		"\n## Notes\nMore notes.\n"
+	if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte(body), 0644); err != nil {
+		b.Fatal(err)
+	}
+
+	b.ResetTimer()
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		if _, lint := reg.EvaluateSkill(filepath.Join("global", "bench")); lint == nil {
+			b.Fatal("nil lint result")
+		}
+	}
+}
+
+// BenchmarkParseFrontmatterLargeBody measures frontmatter parsing on a
+// SKILL.md with small frontmatter and a large body, verifying that only the
+// 16KB prefix is read in the common case.
+func BenchmarkParseFrontmatterLargeBody(b *testing.B) {
+	dir := b.TempDir()
+	skillDir := filepath.Join(dir, "skills", "big")
+	if err := os.MkdirAll(skillDir, 0755); err != nil {
+		b.Fatal(err)
+	}
+	content := "---\nname: big\ndescription: \"bench large body skill\"\n---\n" +
+		strings.Repeat("## Section\nThis is a line of body content for benchmarking.\n", 5000)
+	skillMD := filepath.Join(skillDir, "SKILL.md")
+	if err := os.WriteFile(skillMD, []byte(content), 0644); err != nil {
+		b.Fatal(err)
+	}
 
 	b.ResetTimer()
 	b.ReportAllocs()

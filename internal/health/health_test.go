@@ -1,6 +1,7 @@
 package health
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -155,5 +156,47 @@ func TestScanReportsProjectStatError(t *testing.T) {
 	project := filepath.Join(blocker, "project")
 	if _, err := Scan(nil, filepath.Join(root, "registry"), []string{project}); err == nil {
 		t.Fatal("Scan must report a Stat error for an inaccessible project path")
+	}
+}
+
+// BenchmarkScan measures a scan across multiple skill dirs and projects.
+func BenchmarkScan(b *testing.B) {
+	root := b.TempDir()
+	registryDir := filepath.Join(root, "registry")
+	managed := filepath.Join(registryDir, "skills", "global", "managed")
+	if err := os.MkdirAll(managed, 0755); err != nil {
+		b.Fatal(err)
+	}
+	dirs := make([]string, 0, 4)
+	for i := 0; i < 4; i++ {
+		shared := filepath.Join(root, "home", fmt.Sprintf("agent%d", i), "skills")
+		if err := os.MkdirAll(shared, 0755); err != nil {
+			b.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(root, "missing-target"), filepath.Join(shared, "broken")); err != nil {
+			b.Fatal(err)
+		}
+		if err := os.Symlink(managed, filepath.Join(shared, "managed")); err != nil {
+			b.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(shared, "plain-dir"), 0755); err != nil {
+			b.Fatal(err)
+		}
+		dirs = append(dirs, shared)
+	}
+	projects := []string{
+		filepath.Join(root, "project-a"),
+		filepath.Join(root, "project-b"),
+	}
+	for _, p := range projects {
+		if err := os.MkdirAll(p, 0755); err != nil {
+			b.Fatal(err)
+		}
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := Scan(dirs, registryDir, projects); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

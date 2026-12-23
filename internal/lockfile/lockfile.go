@@ -173,12 +173,12 @@ func computeHash(dir, exclude string) (string, error) {
 	h := sha256.New()
 
 	var paths []string
-	err := filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+	err := filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if info.IsDir() {
-			if info.Name() == ".git" {
+		if entry.IsDir() {
+			if entry.Name() == ".git" {
 				return filepath.SkipDir
 			}
 			return nil
@@ -198,6 +198,7 @@ func computeHash(dir, exclude string) (string, error) {
 
 	sort.Strings(paths)
 
+	buf := make([]byte, 32*1024)
 	for _, rel := range paths {
 		relNorm := filepath.ToSlash(rel)
 		h.Write([]byte(relNorm))
@@ -207,7 +208,7 @@ func computeHash(dir, exclude string) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("reading %s: %w", rel, err)
 		}
-		if _, err := io.Copy(h, f); err != nil {
+		if _, err := io.CopyBuffer(h, f, buf); err != nil {
 			f.Close()
 			return "", fmt.Errorf("hashing %s: %w", rel, err)
 		}

@@ -38,7 +38,7 @@ func TestFormatTokenCount(t *testing.T) {
 }
 
 func TestWriteProjectStatusShowsProjectInstallAndOrphan(t *testing.T) {
-	// 快照先于任何赋值；随后固定 Agent 集与 PATH（宿主 aivo 不可见）。
+	// 快照先于任何赋值；随后固定 Agent 集与 PATH（宿主工具二进制不可见）。
 	isolateCmdGlobals(t)
 	isolateAgents(t, "claude")
 	isolatePath(t)

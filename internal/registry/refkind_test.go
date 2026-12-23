@@ -9,6 +9,7 @@ import (
 )
 
 func TestResolveRefKindEmpty(t *testing.T) {
+	t.Parallel()
 	r, k, err := ResolveRefKind("", "")
 	if err != nil || r != "" || k != RefDefaultBranch {
 		t.Errorf("got (%q,%s,%v), want (\"\",default-branch,nil)", r, k, err)
@@ -16,6 +17,7 @@ func TestResolveRefKindEmpty(t *testing.T) {
 }
 
 func TestResolveRefKindQualified(t *testing.T) {
+	t.Parallel()
 	r, k, _ := ResolveRefKind("refs/heads/main", "")
 	if k != RefBranch || r != "main" {
 		t.Errorf("heads: got (%q,%s)", r, k)
@@ -27,6 +29,7 @@ func TestResolveRefKindQualified(t *testing.T) {
 }
 
 func TestResolveRefKindCommitHash(t *testing.T) {
+	t.Parallel()
 	h := "abcdef0123456789abcdef0123456789abcdef01"
 	r, k, _ := ResolveRefKind(h, "")
 	if k != RefCommit || r != h {
@@ -35,6 +38,7 @@ func TestResolveRefKindCommitHash(t *testing.T) {
 }
 
 func TestResolveRefKindWithoutRepo(t *testing.T) {
+	t.Parallel()
 	r, k, _ := ResolveRefKind("some-branch", "")
 	if k != RefUnknown {
 		t.Errorf("no repo: got (%q,%s), want unknown", r, k)
@@ -42,6 +46,7 @@ func TestResolveRefKindWithoutRepo(t *testing.T) {
 }
 
 func TestResolveRefKindQueryRepo(t *testing.T) {
+	t.Parallel()
 	// 构造一个带 branch 与 tag 的本地仓库。
 	repo := t.TempDir()
 	run := func(args ...string) {
@@ -82,6 +87,7 @@ func TestResolveRefKindQueryRepo(t *testing.T) {
 }
 
 func TestResolveRefKindAmbiguousBranchTag(t *testing.T) {
+	t.Parallel()
 	repo := t.TempDir()
 	run := func(args ...string) {
 		cmd := exec.Command("git", args...)
