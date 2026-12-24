@@ -189,6 +189,12 @@ func ParseFrontmatterDescription(skillMDPath string) string {
 	return parseSkillFrontmatter(skillMDPath).Description
 }
 
+// ParseDescriptionFile 读取 SKILL.md 文件并返回其 frontmatter 中的
+// description 字段。复用 16KB 前缀读取器，避免将整个文件读入字符串。
+func ParseDescriptionFile(skillMDPath string) string {
+	return parseSkillFrontmatter(skillMDPath).Description
+}
+
 // DeclaredSkillName returns the explicit frontmatter name, if present.
 func DeclaredSkillName(data []byte) string {
 	return strings.TrimSpace(parseFrontmatterBytes(data).Name)

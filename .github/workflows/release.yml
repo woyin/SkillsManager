@@ -32,9 +32,6 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Run tests
-        run: go test ./...
-
       - name: Build release artifacts
         shell: bash
         run: |
@@ -70,6 +67,10 @@ jobs:
             rm -rf "$stage"
           }
 
+          # 测试与 6 个并行交叉编译同时运行，节省整体墙钟时间。
+          go test ./... &
+          test_pid=$!
+
           pids=()
           specs=("linux amd64" "linux arm64" "darwin amd64" "darwin arm64" "windows amd64" "windows arm64")
           for spec in "${specs[@]}"; do
@@ -79,13 +80,17 @@ jobs:
           done
 
           failed=0
+          if ! wait "$test_pid"; then
+            echo "go test ./... failed" >&2
+            failed=1
+          fi
           for pid in "${pids[@]}"; do
             if ! wait "$pid"; then
               failed=1
             fi
           done
           if [ "$failed" -ne 0 ]; then
-            echo "one or more cross-compilations failed" >&2
+            echo "one or more cross-compilations or tests failed" >&2
             exit 1
           fi
 

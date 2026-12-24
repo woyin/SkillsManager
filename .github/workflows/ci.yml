@@ -6,7 +6,19 @@ name: CI
 on:
   push:
     branches: ["**"]
+    paths-ignore:
+      - "README.md"
+      - "README.zh-CN.md"
+      - "docs/**"
+      - "Formula/**"
+      - "LICENSE"
   pull_request:
+    paths-ignore:
+      - "README.md"
+      - "README.zh-CN.md"
+      - "docs/**"
+      - "Formula/**"
+      - "LICENSE"
   workflow_dispatch:
 
 permissions:
@@ -123,12 +135,12 @@ jobs:
         id: smoke-image-cache
         uses: actions/cache@v4
         with:
-          path: /tmp/sm-smoke-image.tar
-          key: ${{ runner.os }}-${{ steps.smoke-image.outputs.key }}
+          path: /tmp/sm-smoke-image.tar.gz
+          key: ${{ runner.os }}-${{ steps.smoke-image.outputs.key }}-v2
 
       - name: Load cached smoke image
         if: steps.smoke-image-cache.outputs.cache-hit == 'true'
-        run: docker load -i /tmp/sm-smoke-image.tar
+        run: docker load -i /tmp/sm-smoke-image.tar.gz
 
       # ubuntu-latest 自带可用 docker（Runner 镜像预装，daemon 已启动），因此这里
       # 直接跑真 Linux 二进制烟测，而不是只依赖进程内 Go 测试。scripts/linux-smoke.sh
@@ -141,7 +153,7 @@ jobs:
 
       - name: Save smoke image for cache
         if: steps.smoke-image-cache.outputs.cache-hit != 'true'
-        run: docker save sm-linux-smoke:ubuntu24.04 -o /tmp/sm-smoke-image.tar
+        run: docker save sm-linux-smoke:ubuntu24.04 | gzip -1 > /tmp/sm-smoke-image.tar.gz
 
   macos:
     name: macos / web + vet + unit tests + race + shuffle
@@ -183,5 +195,7 @@ jobs:
       - name: go test -race (filesystem packages)
         run: go test -race $FS_PACKAGES -count=1
 
+      # 3x shuffle 已在快速的 Linux runner（约 25s）覆盖；macOS runner 慢得多，
+      # 这里降为 1x 以保持顺序独立性信号的同时缩短关键路径耗时。
       - name: go test (cmd order independence)
-        run: go test ./cmd -shuffle=on -count=3
+        run: go test ./cmd -shuffle=on -count=1

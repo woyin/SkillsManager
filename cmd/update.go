@@ -227,9 +227,22 @@ func updateCollectedTargets(targets installedUpdateTargets, projectDir string) e
 	if len(targets.originSkills) > 0 {
 		groups := updater.GroupOriginTargets(toOriginTargets(targets.originSkills))
 		fmt.Fprintf(updateLog(), "Refreshing %d origin-backed skill group(s)\n", len(groups))
+		// 一次性快照包级目录配置，避免并发刷新时读取可变全局变量产生数据竞争。
+		opts := originOptions()
+		var outcomes []originGroupOutcome
+		if len(groups) > 1 {
+			outcomes = refreshOriginGroupsConcurrently(groups, opts)
+		}
 		var refreshed []updater.OriginTarget
-		for _, g := range groups {
-			u, s, e, written := refreshOriginGroup(g)
+		for i, g := range groups {
+			var res updater.GroupResult
+			var err error
+			if len(groups) > 1 {
+				res, err = outcomes[i].res, outcomes[i].err
+			} else {
+				res, err = updater.RefreshOriginGroup(g, opts)
+			}
+			u, s, e, written := reportOriginGroupResult(g, res, err)
 			rewritten = append(rewritten, written...)
 			summary.addCounts(u, s, e)
 			if e == 0 && u > 0 {
@@ -400,17 +413,38 @@ func printOriginFailures(failures []updater.TargetFailure) {
 	}
 }
 
+// originGroupOutcome 保存单个 origin 组的刷新结果，供主协程按原顺序输出。
+type originGroupOutcome struct {
+	res updater.GroupResult
+	err error
+}
+
+// refreshOriginGroupsConcurrently 并发刷新多个 origin 组（最多 8 个 worker），
+// 结果按组索引写回预分配切片；不输出任何内容，保证输出顺序由调用方控制。
+func refreshOriginGroupsConcurrently(groups []updater.OriginGroup, opts updater.Options) []originGroupOutcome {
+	outcomes := make([]originGroupOutcome, len(groups))
+	concurrency.RunIndexed(len(groups), 8, func(i int) {
+		outcomes[i].res, outcomes[i].err = updater.RefreshOriginGroup(groups[i], opts)
+	})
+	return outcomes
+}
+
 // refreshOriginGroup 刷新一组同 source+ref 的技能并输出结果。
+func refreshOriginGroup(g updater.OriginGroup, opts updater.Options) (updated, skipped, errors int, written []string) {
+	res, err := updater.RefreshOriginGroup(g, opts)
+	return reportOriginGroupResult(g, res, err)
+}
+
+// reportOriginGroupResult 按确定性顺序输出单组刷新结果。
 // 组级错误（cache/pull/状态检查）计整组 errors；技能级失败计入 errors；
 // pinned 计为 skipped。业务由 internal/updater 执行，输出留在 cmd。
-func refreshOriginGroup(g updater.OriginGroup) (updated, skipped, errors int, written []string) {
+func reportOriginGroupResult(g updater.OriginGroup, res updater.GroupResult, err error) (updated, skipped, errors int, written []string) {
 	label := g.Source
 	if g.Ref != "" {
 		label += "@" + g.Ref
 	}
 	fmt.Fprintf(updateLog(), "Updating origin %s ... ", label)
 
-	res, err := updater.RefreshOriginGroup(g, originOptions())
 	if err != nil {
 		fmt.Fprintf(updateLog(), "ERROR: %v\n", err)
 		return 0, 0, len(g.Targets), nil

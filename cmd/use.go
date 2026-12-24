@@ -327,11 +327,11 @@ func resolveSkillMD(dir string) string {
 // dirHasSupportingFiles 报告 dir 内除 SKILL.md（忽略大小写）外是否还有其它文件。
 func dirHasSupportingFiles(dir string) bool {
 	var found bool
-	_ = filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+	_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
 		if err != nil || found {
 			return nil
 		}
-		if info.IsDir() {
+		if d.IsDir() {
 			return nil
 		}
 		if strings.EqualFold(filepath.Base(path), "SKILL.md") {

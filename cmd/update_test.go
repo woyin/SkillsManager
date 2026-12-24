@@ -435,6 +435,102 @@ func TestUpdateOriginBackedSkillRewritesRegistry(t *testing.T) {
 	}
 }
 
+func TestUpdateOriginBackedSkillsRefreshesMultipleGroupsConcurrently(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	oldReg, oldData := RegistryDir, DataDir
+	RegistryDir = filepath.Join(t.TempDir(), "registry")
+	DataDir = t.TempDir()
+	t.Cleanup(func() { RegistryDir, DataDir = oldReg, oldData })
+	if err := os.MkdirAll(filepath.Join(RegistryDir, "skills"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	projectDir := t.TempDir()
+	linkDir := filepath.Join(projectDir, tool.AllTools()[0].ProjectSkillDir)
+	if err := os.MkdirAll(linkDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	type repoCase struct {
+		name   string
+		remote string
+		work   string
+		skill  string
+		regDir string
+	}
+	cases := make([]repoCase, 0, 2)
+	for _, name := range []string{"alpha", "beta"} {
+		remote := filepath.Join(t.TempDir(), name+".git")
+		work := filepath.Join(t.TempDir(), "work-"+name)
+		gitRun(t, "", "init", "--bare", "-q", remote)
+		gitRun(t, "", "clone", "-q", remote, work)
+		skillDir := filepath.Join(work, name)
+		if err := os.MkdirAll(skillDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		body := "---\nname: " + name + "\ndescription: v1 description long enough\n---\n# v1\n"
+		if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte(body), 0644); err != nil {
+			t.Fatal(err)
+		}
+		gitRun(t, work, "add", ".")
+		gitRun(t, work, "commit", "-qm", "v1")
+		gitRun(t, work, "push", "-q", "origin", "HEAD")
+
+		source := "file://" + remote
+		cache, err := cachedGitSource(source, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		skills, err := registry.DiscoverSkills(cache)
+		if err != nil || len(skills) == 0 {
+			t.Fatalf("discover %s: %v %#v", name, err, skills)
+		}
+		paths, err := ensureSkillsInRegistry(skills, source, "", cache)
+		if err != nil {
+			t.Fatal(err)
+		}
+		regSkill := paths[name]
+		if regSkill == "" {
+			for _, p := range paths {
+				regSkill = p
+			}
+		}
+		if err := os.Symlink(regSkill, filepath.Join(linkDir, name)); err != nil {
+			t.Fatal(err)
+		}
+		cases = append(cases, repoCase{name: name, remote: remote, work: work, skill: skillDir, regDir: regSkill})
+	}
+
+	// 每个仓库推 v2，两个不同 origin group 并发刷新。
+	for _, c := range cases {
+		body := "---\nname: " + c.name + "\ndescription: v2 description long enough\n---\n# v2\n"
+		if err := os.WriteFile(filepath.Join(c.skill, "SKILL.md"), []byte(body), 0644); err != nil {
+			t.Fatal(err)
+		}
+		gitRun(t, c.work, "add", ".")
+		gitRun(t, c.work, "commit", "-qm", "v2")
+		gitRun(t, c.work, "push", "-q", "origin", "HEAD")
+	}
+
+	if err := updateInstalledSources(projectDir); err != nil {
+		t.Fatalf("update: %v", err)
+	}
+	for _, c := range cases {
+		body, err := os.ReadFile(filepath.Join(c.regDir, "SKILL.md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(body), "# v2") {
+			t.Fatalf("%s: expected v2 after update, got: %s", c.name, body)
+		}
+		origin, ok := readSkillOrigin(c.regDir)
+		if !ok || origin.Commit == "" {
+			t.Fatalf("%s: origin after update: ok=%v %+v", c.name, ok, origin)
+		}
+	}
+}
+
 func TestUpdateReportsOrphanSkills(t *testing.T) {
 	oldReg, oldData := RegistryDir, DataDir
 	RegistryDir = filepath.Join(t.TempDir(), "registry")

@@ -14,7 +14,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
@@ -75,23 +77,19 @@ func collectFindMatches(query string) ([]findMatch, error) {
 	}
 
 	// 预分配合理容量；用 map 做 O(1) 去重。
+	type candidate struct {
+		name     string
+		category string
+		path     string
+	}
 	seen := make(map[string]bool)
-	var matches []findMatch
+	var candidates []candidate
 
 	for category, names := range skills {
 		for _, name := range names {
 			skillPath := filepath.Join(RegistryDir, "skills", category, name)
-			desc := readDescription(skillPath)
 			seen[name] = true
-
-			if query == "" || matchesQuery(name, desc, query) {
-				matches = append(matches, findMatch{
-					Name:        name,
-					Category:    category,
-					Description: desc,
-					Path:        skillPath,
-				})
-			}
+			candidates = append(candidates, candidate{name: name, category: category, path: skillPath})
 		}
 	}
 
@@ -117,18 +115,56 @@ func collectFindMatches(query string) ([]findMatch, error) {
 				continue
 			}
 			seen[name] = true
+			candidates = append(candidates, candidate{
+				name:     name,
+				category: filepath.Base(dir),
+				path:     filepath.Join(dir, name),
+			})
+		}
+	}
 
-			skillPath := filepath.Join(dir, name)
-			desc := readDescription(skillPath)
+	// 并发加载 description，保持候选原始顺序。
+	descs := make([]string, len(candidates))
+	if len(candidates) <= 4 {
+		for i, c := range candidates {
+			descs[i] = readDescription(c.path)
+		}
+	} else {
+		workers := runtime.GOMAXPROCS(0)
+		if workers > len(candidates) {
+			workers = len(candidates)
+		}
+		if workers < 1 {
+			workers = 1
+		}
+		jobs := make(chan int, len(candidates))
+		for i := range candidates {
+			jobs <- i
+		}
+		close(jobs)
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for w := 0; w < workers; w++ {
+			go func() {
+				defer wg.Done()
+				for i := range jobs {
+					descs[i] = readDescription(candidates[i].path)
+				}
+			}()
+		}
+		wg.Wait()
+	}
 
-			if query == "" || matchesQuery(name, desc, query) {
-				matches = append(matches, findMatch{
-					Name:        name,
-					Category:    filepath.Base(dir),
-					Description: desc,
-					Path:        skillPath,
-				})
-			}
+	var matches []findMatch
+	for i, c := range candidates {
+		desc := descs[i]
+		if query == "" || matchesQuery(c.name, desc, query) {
+			matches = append(matches, findMatch{
+				Name:        c.name,
+				Category:    c.category,
+				Description: desc,
+				Path:        c.path,
+			})
 		}
 	}
 
@@ -138,11 +174,7 @@ func collectFindMatches(query string) ([]findMatch, error) {
 // readDescription 读取 skillPath/SKILL.md 并返回其 frontmatter 中的
 // description 字段；任何 I/O 或解析失败都返回空串（视为无描述）。
 func readDescription(skillPath string) string {
-	data, err := os.ReadFile(filepath.Join(skillPath, "SKILL.md"))
-	if err != nil {
-		return ""
-	}
-	return registry.ParseFrontmatterFromString(string(data))
+	return registry.ParseDescriptionFile(filepath.Join(skillPath, "SKILL.md"))
 }
 
 func runFind(query string) error {
