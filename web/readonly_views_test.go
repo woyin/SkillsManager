@@ -146,6 +146,63 @@ func TestHandleProfilesListsAndValidatesProfiles(t *testing.T) {
 	}
 }
 
+// TestHandleProfilesIndexMatchesResolveSemantics 校验内存索引与原磁盘校验语义一致：
+// category 级引用、唯一命中、跨分类同名冲突（报错文案一致）、缺失成员与 MCP。
+func TestHandleProfilesIndexMatchesResolveSemantics(t *testing.T) {
+	dir := t.TempDir()
+	regDir := filepath.Join(dir, "registry")
+	profilesDir := filepath.Join(dir, "profiles")
+	writeTestSkill(t, regDir, "global", "uniq-skill", "---\nname: uniq-skill\ndescription: A valid registered skill for profile validation.\n---\n")
+	writeTestSkill(t, regDir, "global", "dup-skill", "---\nname: dup-skill\ndescription: A valid registered skill for profile validation.\n---\n")
+	writeTestSkill(t, regDir, "custom", "dup-skill", "---\nname: dup-skill\ndescription: A valid registered skill for profile validation.\n---\n")
+	mcpDir := filepath.Join(regDir, "mcp")
+	if err := os.MkdirAll(mcpDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mcpDir, "github.json"), []byte(`{"mcpServers":{}}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	loader := profile.NewLoader(profilesDir)
+	if err := loader.Save("mixed", &profile.Profile{
+		// "global" 为 category 级引用；"global/uniq-skill" 为路径引用；
+		// "uniq-skill" 唯一命中；"dup-skill" 跨分类冲突；"nope" 缺失。
+		Skills: []string{"global", "global/uniq-skill", "uniq-skill", "dup-skill", "nope"},
+		MCP:    []string{"github", "missing-mcp"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	handler := NewHandler(registry.New(regDir), nil).WithProfilesDir(profilesDir)
+	rec := httptest.NewRecorder()
+	handler.handleProfiles(rec, httptest.NewRequest(http.MethodGet, "/api/profiles", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (%s)", rec.Code, rec.Body.String())
+	}
+	var items []profileItem
+	if err := json.NewDecoder(rec.Body).Decode(&items); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(items) != 1 || items[0].Valid {
+		t.Fatalf("expected one invalid profile, got %+v", items)
+	}
+	issues := items[0].Issues
+	if len(issues) != 3 {
+		t.Fatalf("issues = %+v, want 3", issues)
+	}
+	wantConflict := "skill \"dup-skill\": skill \"dup-skill\" exists in multiple categories (custom, global); global uniqueness requires removing all but one"
+	if issues[0] != wantConflict {
+		t.Errorf("conflict issue = %q, want %q", issues[0], wantConflict)
+	}
+	wantMissing := "skill \"nope\": skill \"nope\" is not in the registry; run `sm add <source>` first"
+	if issues[1] != wantMissing {
+		t.Errorf("missing issue = %q, want %q", issues[1], wantMissing)
+	}
+	if issues[2] != "mcp \"missing-mcp\": not found in registry" {
+		t.Errorf("mcp issue = %q", issues[2])
+	}
+}
+
 func TestHandleSkillDetailReturnsScoreLintOriginAndContent(t *testing.T) {
 	dir := t.TempDir()
 	regDir := filepath.Join(dir, "registry")

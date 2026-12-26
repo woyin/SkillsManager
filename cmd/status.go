@@ -64,15 +64,60 @@ type statusCollector struct {
 	global     []installedEntry
 	issues     []skillIssue
 	seenOrphan map[string]bool
+
+	// orphanChecked 缓存按技能名判定的 copy 分支 orphan 结论，避免同一
+	// 技能名在多个 agent 目录下重复走 registry 查询与 isOrphanSkillPath。
+	orphanChecked map[string]bool
+	// orphanTargetChecked 缓存按 symlink 目标路径判定的 orphan 结论，
+	// 避免多个链接指向同一 registry 原件时重复 isOrphanSkillPath。
+	orphanTargetChecked map[string]bool
+
+	// regIndex 是懒加载一次 registry.ListSkills() 得到的 name -> registry
+	// 原件路径索引，替代逐条目 registry.FindSkillDir 的重复目录扫描。
+	regIndex       map[string]string
+	regIndexLoaded bool
 }
 
 func newStatusCollector() *statusCollector {
-	return &statusCollector{seenOrphan: map[string]bool{}}
+	return &statusCollector{
+		seenOrphan:          map[string]bool{},
+		orphanChecked:       map[string]bool{},
+		orphanTargetChecked: map[string]bool{},
+	}
+}
+
+// registrySkillPath 返回 name 在 registry 中的原件路径；索引在首次调用时
+// 由 registry.ListSkills() 一次性构建。与 registry.FindSkillDir 语义一致：
+// 同名跨 category 时取 category 名升序（即 os.ReadDir 顺序）的首个命中。
+func (c *statusCollector) registrySkillPath(name string) string {
+	if !c.regIndexLoaded {
+		c.regIndexLoaded = true
+		c.regIndex = map[string]string{}
+		if skills, err := registry.New(RegistryDir).ListSkills(); err == nil {
+			cats := make([]string, 0, len(skills))
+			for cat := range skills {
+				cats = append(cats, cat)
+			}
+			sort.Strings(cats)
+			for _, cat := range cats {
+				for _, skill := range skills[cat] {
+					if _, ok := c.regIndex[skill]; ok {
+						continue
+					}
+					c.regIndex[skill] = filepath.Join(RegistryDir, "skills", cat, skill)
+				}
+			}
+		}
+	}
+	return c.regIndex[name]
 }
 
 // scan 扫描某个 (工具, 范围, 目录) 下的所有技能条目，分桶归入 project/global，
 // 并识别两类问题：broken（符号链接目标缺失）与 orphan（registry 原件既无 .git
 // 也无 .sm-origin.json，故无法 update）。orphan 按 skill 名去重，每个只报一次。
+//
+// 性能：优先复用 os.ReadDir 返回的 entry.Type()（d_type）判断 symlink，
+// 仅当 Type() 为 0（普通文件或 DT_UNKNOWN）时才回退 os.Lstat。
 func (c *statusCollector) scan(t tool.Tool, scope, dir string) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -83,13 +128,19 @@ func (c *statusCollector) scan(t tool.Tool, scope, dir string) {
 			continue
 		}
 		linkPath := filepath.Join(dir, e.Name())
-		info, err := os.Lstat(linkPath)
-		if err != nil {
-			continue
+		isLink := false
+		if typ := e.Type(); typ != 0 {
+			isLink = typ&os.ModeSymlink != 0
+		} else {
+			info, err := os.Lstat(linkPath)
+			if err != nil {
+				continue
+			}
+			isLink = info.Mode()&os.ModeSymlink != 0
 		}
 
 		ent := installedEntry{Agent: t.Name, Scope: scope, Name: e.Name(), Path: linkPath}
-		c.classifyEntry(&ent, e.Name(), linkPath, info)
+		c.classifyEntry(&ent, e.Name(), linkPath, isLink)
 		if scope == "project" {
 			c.project = append(c.project, ent)
 		} else {
@@ -100,14 +151,18 @@ func (c *statusCollector) scan(t tool.Tool, scope, dir string) {
 
 // classifyEntry 判定条目的种类（symlink/copy/broken）并记录 orphan 等
 // 健康问题。
-func (c *statusCollector) classifyEntry(ent *installedEntry, name, linkPath string, info os.FileInfo) {
-	if info.Mode()&os.ModeSymlink != 0 {
+func (c *statusCollector) classifyEntry(ent *installedEntry, name, linkPath string, isLink bool) {
+	if isLink {
 		c.classifySymlink(ent, name, linkPath)
 		return
 	}
 	ent.Kind = "copy"
 	// copy install: check registry same name for orphan
-	if regPath, _ := registry.New(RegistryDir).FindSkillDir(name); regPath != "" && isOrphanSkillPath(regPath) {
+	if c.orphanChecked[name] {
+		return
+	}
+	c.orphanChecked[name] = true
+	if regPath := c.registrySkillPath(name); regPath != "" && isOrphanSkillPath(regPath) {
 		c.reportOrphan(name, regPath)
 	}
 }
@@ -130,10 +185,20 @@ func (c *statusCollector) classifySymlink(ent *installedEntry, name, linkPath st
 		return
 	}
 	target, err := filepath.EvalSymlinks(linkPath)
-	if err != nil || !isOrphanSkillPath(target) {
+	if err != nil {
 		return
 	}
-	c.reportOrphan(name, target)
+	if checked, ok := c.orphanTargetChecked[target]; ok {
+		if checked {
+			c.reportOrphan(name, target)
+		}
+		return
+	}
+	orphan := isOrphanSkillPath(target)
+	c.orphanTargetChecked[target] = orphan
+	if orphan {
+		c.reportOrphan(name, target)
+	}
 }
 
 // reportOrphan 记录 orphan 问题（按技能名去重）。

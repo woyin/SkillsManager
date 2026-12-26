@@ -144,13 +144,21 @@ func scanSkillDir(dir string) []scannedEntry {
 		if entry.Name() == ".gitkeep" {
 			continue
 		}
-		info, err := os.Lstat(filepath.Join(dir, entry.Name()))
-		if err != nil {
-			continue
-		}
 		typ := "dir"
-		if info.Mode()&os.ModeSymlink != 0 {
-			typ = "symlink"
+		// 优先复用 os.ReadDir 的 entry.Type()（d_type）；仅当 Type() 为 0
+		// （普通文件或 DT_UNKNOWN）时才回退 os.Lstat 判定 symlink。
+		if t := entry.Type(); t != 0 {
+			if t&os.ModeSymlink != 0 {
+				typ = "symlink"
+			}
+		} else {
+			info, err := os.Lstat(filepath.Join(dir, entry.Name()))
+			if err != nil {
+				continue
+			}
+			if info.Mode()&os.ModeSymlink != 0 {
+				typ = "symlink"
+			}
 		}
 		out = append(out, scannedEntry{name: entry.Name(), typ: typ})
 	}

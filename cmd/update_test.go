@@ -947,3 +947,44 @@ func TestRefreshProjectLockNoLockfile(t *testing.T) {
 		t.Fatal("lockfile should not be created when none existed")
 	}
 }
+
+// TestBuildCopyInstallIndexFindsCopiesAndIgnoresSymlinks 验证批量索引：
+// 非 symlink 的 copy 实体被收录（全局 + 项目），symlink（Link Install）被忽略。
+func TestBuildCopyInstallIndexFindsCopiesAndIgnoresSymlinks(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Chdir(t.TempDir())
+
+	globalDir := tool.GetGlobalSkillDir(tool.Claude)
+	if globalDir == "" {
+		t.Fatal("claude global skill dir missing")
+	}
+	copyEntity := filepath.Join(globalDir, "copied")
+	if err := os.MkdirAll(copyEntity, 0755); err != nil {
+		t.Fatal(err)
+	}
+	linkEntity := filepath.Join(globalDir, "linked")
+	if err := os.Symlink(copyEntity, linkEntity); err != nil {
+		t.Fatal(err)
+	}
+
+	projectDir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectSkillDir := tool.GetProjectSkillDir(tool.Claude, projectDir)
+	projCopy := filepath.Join(projectSkillDir, "projcopy")
+	if err := os.MkdirAll(projCopy, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	idx := buildCopyInstallIndex()
+	if paths := idx.byName["copied"]; len(paths) != 1 || paths[0] != copyEntity {
+		t.Fatalf("copied = %v, want [%s]", paths, copyEntity)
+	}
+	if paths := idx.byName["projcopy"]; len(paths) != 1 || paths[0] != projCopy {
+		t.Fatalf("projcopy = %v, want [%s]", paths, projCopy)
+	}
+	if got := idx.byName["linked"]; len(got) != 0 {
+		t.Fatalf("symlink must be ignored, got %v", got)
+	}
+}

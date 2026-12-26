@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/woyin/skills-manager/internal/registry"
 )
 
 func TestRunDoctor(t *testing.T) {
@@ -298,6 +300,108 @@ func TestCheckRegistryIntegrityOrphanWarnsSnapshotPasses(t *testing.T) {
 	}
 	if meta.Status != "pass" {
 		t.Errorf("metadata status = %s, want pass (message: %s)", meta.Status, meta.Message)
+	}
+}
+
+func TestCheckRegistryIntegrityCountsMatchLegacy(t *testing.T) {
+	origRegistryDir := RegistryDir
+	defer func() { RegistryDir = origRegistryDir }()
+
+	tmpDir := t.TempDir()
+	RegistryDir = filepath.Join(tmpDir, "registry")
+
+	writeOrigin := func(category, name, origin string) string {
+		dir := filepath.Join(RegistryDir, "skills", category, name)
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "SKILL.md"),
+			[]byte("---\nname: "+name+"\ndescription: skill "+name+"\n---\n# "+name), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if origin != "" {
+			if err := os.WriteFile(filepath.Join(dir, ".sm-origin.json"), []byte(origin), 0644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return dir
+	}
+
+	// tracking / pinned / snapshot / orphan / corrupt metadata
+	writeOrigin("global", "track-skill", `{"schema_version":1,"source_kind":"git","source":"o/r","ref_kind":"default-branch"}`)
+	writeOrigin("global", "pin-skill", `{"schema_version":1,"source_kind":"git","source":"o/r","ref":"v1.0.0","ref_kind":"tag"}`)
+	writeOrigin("global", "snap-skill", `{"schema_version":1,"source_kind":"local-snapshot","source":"/local"}`)
+	writeOrigin("global", "orphan-skill", "")
+	writeOrigin("global", "corrupt-skill", "{not json")
+	// cross-category conflict
+	writeOrigin("global", "dup-skill", `{"schema_version":1,"source_kind":"local-snapshot","source":"/local"}`)
+	writeOrigin("codex-only", "dup-skill", `{"schema_version":1,"source_kind":"local-snapshot","source":"/local"}`)
+
+	results := checkRegistryIntegrity()
+	byName := map[string]checkResult{}
+	for _, r := range results {
+		byName[r.Name] = r
+	}
+
+	conflict, ok := byName["Registry conflicts"]
+	if !ok || conflict.Status != "fail" || !strings.Contains(conflict.Message, "dup-skill") {
+		t.Errorf("conflicts = %+v, want fail mentioning dup-skill", conflict)
+	}
+	orphan, ok := byName["Registry orphans"]
+	if !ok || orphan.Status != "warn" || !strings.Contains(orphan.Message, "orphan-skill") {
+		t.Errorf("orphans = %+v, want warn mentioning orphan-skill", orphan)
+	}
+	meta, ok := byName["Registry metadata"]
+	if !ok || meta.Status != "warn" || !strings.Contains(meta.Message, "corrupt-skill") {
+		t.Errorf("metadata = %+v, want warn mentioning corrupt-skill", meta)
+	}
+
+	// 与旧的 FindConflicts + ListAllOriginals 路径逐项比对。
+	reg := registry.New(RegistryDir)
+	legacyConflicts, err := reg.FindConflicts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyOriginals, err := reg.ListAllOriginals()
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyClass := originalClass{}
+	for _, o := range legacyOriginals {
+		switch o.Class {
+		case registry.ClassOrphan:
+			legacyClass.orphans = append(legacyClass.orphans, o.Name)
+		case registry.ClassTracking:
+			legacyClass.tracking++
+		case registry.ClassPinned:
+			legacyClass.pinned++
+		case registry.ClassSnapshot:
+			legacyClass.snapshot++
+		}
+		if read := reg.ReadOrigin(o.Path); read.HasFile && !read.Valid {
+			legacyClass.badMeta = append(legacyClass.badMeta, o.Name)
+		}
+	}
+	if len(legacyConflicts) != 1 {
+		t.Fatalf("legacy conflicts = %d, want 1", len(legacyConflicts))
+	}
+	if got, want := orphan.Message, legacyClass.orphanResult().Message; got != want {
+		t.Errorf("orphan message mismatch:\n got: %s\nwant: %s", got, want)
+	}
+	if got, want := meta.Message, legacyClass.metadataResult().Message; got != want {
+		t.Errorf("metadata message mismatch:\n got: %s\nwant: %s", got, want)
+	}
+
+	// 无坏 metadata 时，计数必须与旧路径一致（tracking 1 / pinned 1 / snapshot 3）。
+	os.Remove(filepath.Join(RegistryDir, "skills", "global", "corrupt-skill", ".sm-origin.json"))
+	results = checkRegistryIntegrity()
+	for _, r := range results {
+		if r.Name == "Registry metadata" {
+			want := "all origins valid (1 tracking, 1 pinned, 3 snapshot)"
+			if r.Status != "pass" || r.Message != want {
+				t.Errorf("metadata = %s / %s, want pass / %s", r.Status, r.Message, want)
+			}
+		}
 	}
 }
 

@@ -253,6 +253,169 @@ func TestFindConflictsReportsAll(t *testing.T) {
 	}
 }
 
+func TestScanIntegrityMatchesLegacy(t *testing.T) {
+	t.Parallel()
+	regDir := t.TempDir()
+	// tracking (default branch)
+	makeSkillWithOriginInReg(t, regDir, "global", "track", SkillOrigin{SourceKind: SourceGit, Source: "o/r", RefKind: RefDefaultBranch})
+	// pinned (tag)
+	makeSkillWithOriginInReg(t, regDir, "global", "pin", SkillOrigin{SourceKind: SourceGit, Source: "o/r", Ref: "v1.0.0", RefKind: RefTag})
+	// snapshot
+	makeSkillWithOriginInReg(t, regDir, "global", "snap", SkillOrigin{SourceKind: SourceLocalSnapshot, Source: "/local"})
+	// orphan: no origin file
+	makeSkillInRegistry(t, regDir, "global", "orph")
+	// corrupt metadata: origin file exists but unparsable JSON
+	corruptDir := filepath.Join(regDir, "skills", "global", "corrupt")
+	if err := os.MkdirAll(corruptDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(corruptDir, OriginFile), []byte("{not json"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	// invalid metadata: valid JSON but empty source and no source_kind
+	invalidDir := filepath.Join(regDir, "skills", "global", "invalid")
+	if err := os.MkdirAll(invalidDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(invalidDir, OriginFile), []byte(`{"schema_version":1}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	// conflict across categories
+	makeSkillWithOriginInReg(t, regDir, "global", "dup", SkillOrigin{SourceKind: SourceLocalSnapshot, Source: "/local"})
+	makeSkillWithOriginInReg(t, regDir, "codex-only", "dup", SkillOrigin{SourceKind: SourceLocalSnapshot, Source: "/local"})
+
+	reg := New(regDir)
+
+	legacyOriginals, err := reg.ListAllOriginals()
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyConflicts, err := reg.FindConflicts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	originals, conflicts, err := reg.ScanIntegrity()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(originals) != len(legacyOriginals) {
+		t.Fatalf("originals len = %d, want %d", len(originals), len(legacyOriginals))
+	}
+	for i := range originals {
+		if originals[i] != legacyOriginals[i] {
+			t.Errorf("originals[%d] = %+v, want %+v", i, originals[i], legacyOriginals[i])
+		}
+	}
+	if len(conflicts) != len(legacyConflicts) {
+		t.Fatalf("conflicts len = %d, want %d", len(conflicts), len(legacyConflicts))
+	}
+	for i := range conflicts {
+		if conflicts[i].Name != legacyConflicts[i].Name ||
+			strings.Join(conflicts[i].Categories, ",") != strings.Join(legacyConflicts[i].Categories, ",") ||
+			strings.Join(conflicts[i].Paths, ",") != strings.Join(legacyConflicts[i].Paths, ",") {
+			t.Errorf("conflicts[%d] = %+v, want %+v", i, conflicts[i], legacyConflicts[i])
+		}
+	}
+
+	byName := map[string]RegistryOriginal{}
+	for _, o := range originals {
+		byName[o.Name] = o
+	}
+	cases := []struct {
+		name    string
+		class   UpdateClass
+		hasFile bool
+		valid   bool
+	}{
+		{"track", ClassTracking, true, true},
+		{"pin", ClassPinned, true, true},
+		{"snap", ClassSnapshot, true, true},
+		{"orph", ClassOrphan, false, false},
+		{"corrupt", ClassOrphan, true, false},
+		{"invalid", ClassOrphan, true, false},
+		{"dup", ClassSnapshot, true, true},
+	}
+	for _, c := range cases {
+		o, ok := byName[c.name]
+		if !ok {
+			t.Errorf("missing original %q", c.name)
+			continue
+		}
+		if o.Class != c.class {
+			t.Errorf("%s class = %s, want %s", c.name, o.Class, c.class)
+		}
+		if o.OriginHasFile != c.hasFile {
+			t.Errorf("%s OriginHasFile = %v, want %v", c.name, o.OriginHasFile, c.hasFile)
+		}
+		if o.OriginValid != c.valid {
+			t.Errorf("%s OriginValid = %v, want %v", c.name, o.OriginValid, c.valid)
+		}
+	}
+
+	// 计数与旧 classify 逻辑一致。
+	var tracking, pinned, snapshot, orphans int
+	for _, o := range originals {
+		switch o.Class {
+		case ClassTracking:
+			tracking++
+		case ClassPinned:
+			pinned++
+		case ClassSnapshot:
+			snapshot++
+		case ClassOrphan:
+			orphans++
+		}
+	}
+	if tracking != 1 || pinned != 1 || snapshot != 3 || orphans != 3 {
+		t.Errorf("counts = tracking %d pinned %d snapshot %d orphan %d, want 1/1/3/3", tracking, pinned, snapshot, orphans)
+	}
+}
+
+func TestScanIntegrityEmptyAndMissingRegistry(t *testing.T) {
+	t.Parallel()
+	reg := New(t.TempDir())
+	originals, conflicts, err := reg.ScanIntegrity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(originals) != 0 || len(conflicts) != 0 {
+		t.Errorf("expected empty result, got %d originals, %d conflicts", len(originals), len(conflicts))
+	}
+}
+
+func TestScanIntegrityDeterministicOrder(t *testing.T) {
+	t.Parallel()
+	regDir := t.TempDir()
+	names := []string{"zeta", "alpha", "mid"}
+	for _, n := range names {
+		makeSkillWithOriginInReg(t, regDir, "global", n, SkillOrigin{SourceKind: SourceLocalSnapshot, Source: "/local"})
+		makeSkillWithOriginInReg(t, regDir, "codex-only", n, SkillOrigin{SourceKind: SourceLocalSnapshot, Source: "/local"})
+	}
+	reg := New(regDir)
+	for run := 0; run < 5; run++ {
+		originals, conflicts, err := reg.ScanIntegrity()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, o := range originals {
+			got = append(got, o.Category+"/"+o.Name)
+		}
+		want := []string{"codex-only/alpha", "codex-only/mid", "codex-only/zeta", "global/alpha", "global/mid", "global/zeta"}
+		if strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Fatalf("run %d originals order = %v, want %v", run, got, want)
+		}
+		var cnames []string
+		for _, c := range conflicts {
+			cnames = append(cnames, c.Name)
+		}
+		if strings.Join(cnames, ",") != "alpha,mid,zeta" {
+			t.Fatalf("run %d conflicts order = %v", run, cnames)
+		}
+	}
+}
+
 func TestListAllOriginalsClassifies(t *testing.T) {
 	t.Parallel()
 	regDir := t.TempDir()

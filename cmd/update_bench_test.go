@@ -1,10 +1,13 @@
 package cmd
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
+
+	"github.com/woyin/skills-manager/internal/tool"
 )
 
 // fakeGitSleep installs a cross-platform Go fake `git` that sleeps a fixed
@@ -52,6 +55,65 @@ func withSilentStdout(b *testing.B, fn func()) {
 	os.Stdout = f
 	defer func() { os.Stdout = orig; f.Close() }()
 	fn()
+}
+
+// withSilentStderr suppresses sm's own warning output during a benchmark.
+func withSilentStderr(b *testing.B, fn func()) {
+	orig := os.Stderr
+	f, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		b.Skipf("cannot open /dev/null: %v", err)
+	}
+	os.Stderr = f
+	defer func() { os.Stderr = orig; f.Close() }()
+	fn()
+}
+
+// BenchmarkBuildCopyInstallIndex measures the one-time global+project skill
+// directory scan used by warnCopyInstallsStale.
+func BenchmarkBuildCopyInstallIndex(b *testing.B) {
+	b.Setenv("HOME", b.TempDir())
+	dir := tool.GetGlobalSkillDir(tool.Claude)
+	for i := 0; i < 100; i++ {
+		if err := os.MkdirAll(filepath.Join(dir, fmt.Sprintf("skill-%03d", i)), 0755); err != nil {
+			b.Fatal(err)
+		}
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = buildCopyInstallIndex()
+	}
+}
+
+// BenchmarkWarnCopyInstallsStaleBatch compares the batched index (one scan for
+// all 100 skills) against the old per-skill scan (100 scans of every tool dir).
+func BenchmarkWarnCopyInstallsStaleBatch(b *testing.B) {
+	b.Setenv("HOME", b.TempDir())
+	dir := tool.GetGlobalSkillDir(tool.Claude)
+	names := make([]string, 100)
+	for i := range names {
+		names[i] = fmt.Sprintf("skill-%03d", i)
+		if err := os.MkdirAll(filepath.Join(dir, names[i]), 0755); err != nil {
+			b.Fatal(err)
+		}
+	}
+	withSilentStderr(b, func() {
+		b.Run("indexed", func(b *testing.B) {
+			for i := 0; i < b.N; i++ {
+				idx := buildCopyInstallIndex()
+				for _, n := range names {
+					warnCopyInstallsStaleWith(idx, n)
+				}
+			}
+		})
+		b.Run("per-skill", func(b *testing.B) {
+			for i := 0; i < b.N; i++ {
+				for _, n := range names {
+					warnCopyInstallsStale(n)
+				}
+			}
+		})
+	})
 }
 
 // BenchmarkPullReposParallel measures the wall-clock of pulling many repos

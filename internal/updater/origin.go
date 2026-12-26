@@ -9,7 +9,9 @@
 package updater
 
 import (
+	"crypto/sha256"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -113,7 +115,7 @@ func RefreshOriginGroup(g OriginGroup, opts Options) (GroupResult, error) {
 		res.Pinned = true
 		res.CommitBefore = HeadHash(cache.Path)
 		res.CommitAfter = res.CommitBefore
-		res.Written, res.Failures = RewriteOriginTargets(cache.Path, g.Targets, opts)
+		res.Written, res.Failures = rewriteOriginTargets(cache.Path, g.Targets, opts, res.CommitBefore, false)
 		return res, nil
 	}
 
@@ -132,7 +134,7 @@ func RefreshOriginGroup(g OriginGroup, opts Options) (GroupResult, error) {
 	} else if detached {
 		res.Pinned = true
 		res.CommitAfter = res.CommitBefore
-		res.Written, res.Failures = RewriteOriginTargets(cache.Path, g.Targets, opts)
+		res.Written, res.Failures = rewriteOriginTargets(cache.Path, g.Targets, opts, res.CommitBefore, false)
 		return res, nil
 	}
 
@@ -153,7 +155,11 @@ func RefreshOriginGroup(g OriginGroup, opts Options) (GroupResult, error) {
 	meta.Commit = res.CommitAfter
 	_ = sourcecache.WriteMetadata(metaPath, meta)
 
-	res.Written, res.Failures = RewriteOriginTargets(cache.Path, g.Targets, opts)
+	// 同一 cacheDir 的 HEAD 已知：复用 CommitAfter，避免回写阶段再调用 HeadHash。
+	// 仅当本次 pull 前后 commit 相同且所有目标已记录同一 commit 时才跳过重写；
+	// 任何目标需要更新时保持整组原子回写语义。
+	unchanged := res.CommitBefore != "" && res.CommitBefore == res.CommitAfter
+	res.Written, res.Failures = rewriteOriginTargets(cache.Path, g.Targets, opts, res.CommitAfter, unchanged)
 	return res, nil
 }
 
@@ -168,10 +174,42 @@ type rewriteInfo struct {
 // 同一 Source 的所有技能先统一 stage + lint，再一次性提交；任一技能失败
 // （含 cache 内源路径缺失）时整组保持旧内容。返回成功写入数与该组失败项。
 func RewriteOriginTargets(cacheDir string, targets []OriginTarget, opts Options) (int, []TargetFailure) {
+	return rewriteOriginTargets(cacheDir, targets, opts, "", false)
+}
+
+// rewriteOriginTargets 是 RewriteOriginTargets 的内部实现：
+//   - commit 非空时直接复用调用方已知的 HEAD（避免对同一 cacheDir 重复 HeadHash）；
+//   - skipUnchanged 为 true 时，若所有目标的 origin.Commit 已等于 commit 且
+//     SkillDir 均存在，则整组跳过无意义的拷贝/重写（返回 0, nil）。
+func rewriteOriginTargets(cacheDir string, targets []OriginTarget, opts Options, commit string, skipUnchanged bool) (int, []TargetFailure) {
 	if len(targets) == 0 {
 		return 0, nil
 	}
-	commit := HeadHash(cacheDir)
+	if commit == "" {
+		commit = HeadHash(cacheDir)
+	}
+	if skipUnchanged && commit != "" {
+		allUnchanged := true
+		for _, t := range targets {
+			if t.Origin.Commit != commit {
+				allUnchanged = false
+				break
+			}
+			// 仅当 Registry 原件内容确实与 cache 一致时才跳过：直接编辑过
+			// 原件的场景仍需回写（并留下 history 快照）。
+			src := cacheDir
+			if rel := originSubPath(t.Origin); rel != "" && rel != "." {
+				src = filepath.Join(cacheDir, rel)
+			}
+			if !dirContentEqual(src, t.SkillDir) {
+				allUnchanged = false
+				break
+			}
+		}
+		if allUnchanged {
+			return 0, nil
+		}
+	}
 	reg := registry.New(opts.RegistryDir)
 
 	plan := make([]Target, 0, len(targets))
@@ -257,6 +295,80 @@ func RewriteOriginTargets(cacheDir string, targets []OriginTarget, opts Options)
 		return 0, out
 	}
 	return len(plan), nil
+}
+
+// dirContentEqual 报告 src 与 dst 目录内容是否一致，忽略 Registry 的
+// origin 元数据文件与 .git 目录（cache 子路径不含这些）。
+func dirContentEqual(src, dst string) bool {
+	srcSigs, err := dirSignature(src)
+	if err != nil {
+		return false
+	}
+	dstSigs, err := dirSignature(dst)
+	if err != nil || len(srcSigs) != len(dstSigs) {
+		return false
+	}
+	for rel, sig := range srcSigs {
+		if dstSigs[rel] != sig {
+			return false
+		}
+	}
+	return true
+}
+
+// dirSignature 生成目录内条目的相对路径 → 内容签名。
+func dirSignature(dir string) (map[string]string, error) {
+	sigs := make(map[string]string)
+	err := filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(dir, p)
+		if err != nil {
+			return err
+		}
+		if rel == "." {
+			return nil
+		}
+		rel = filepath.ToSlash(rel)
+		if d.IsDir() {
+			if d.Name() == ".git" {
+				return filepath.SkipDir
+			}
+			sigs[rel] = "dir"
+			return nil
+		}
+		if rel == registry.OriginFile {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			target, err := os.Readlink(p)
+			if err != nil {
+				return err
+			}
+			sigs[rel] = "link:" + target
+			return nil
+		}
+		f, err := os.Open(p)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		h := sha256.New()
+		if _, err := io.Copy(h, f); err != nil {
+			return err
+		}
+		sigs[rel] = fmt.Sprintf("file:%o:%d:%x", info.Mode().Perm()&0111, info.Size(), h.Sum(nil))
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return sigs, nil
 }
 
 // originSubPath 返回技能在 source cache 中的相对路径。

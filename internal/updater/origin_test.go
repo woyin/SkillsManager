@@ -292,3 +292,78 @@ func TestRefreshOriginGroupPreservesRegistryOriginSchema(t *testing.T) {
 		t.Fatalf("raw origin missing schema fields: %s", raw)
 	}
 }
+
+// TestRefreshOriginGroupTrackingSkipsUnchangedRewrite 验证 tracking 组在
+// pull 前后 commit 未变、origin.Commit 已等于当前 commit、且 Registry 内容与
+// cache 一致时跳过无意义的整目录重写；origin.Commit 落后或内容被直接编辑
+// 则仍回写。
+func TestRefreshOriginGroupTrackingSkipsUnchangedRewrite(t *testing.T) {
+	src := newSourceRepo(t)
+	dataDir := t.TempDir()
+	cache, err := sourcecache.Acquire(dataDir, src, "", false)
+	if err != nil {
+		t.Fatalf("seed cache: %v", err)
+	}
+	head := HeadHash(cache.Path)
+
+	// Registry 内容与 cache HEAD 一致（v2）。
+	regDir := newRegistry(t, map[string]string{"skill-a": validSkillV2})
+	skillDir := filepath.Join(regDir, "skills", "global", "skill-a")
+	reg := registry.New(regDir)
+	origin := registry.SkillOrigin{
+		Source: src, SourceKind: registry.SourceGit, RefKind: registry.RefDefaultBranch,
+		SubPath: "skill-a", Commit: head,
+	}
+	if err := reg.WriteOrigin(skillDir, origin); err != nil {
+		t.Fatalf("seed origin: %v", err)
+	}
+	// 隔离 cwd，避免 copy-install 提示扫描真实项目目录。
+	t.Chdir(t.TempDir())
+
+	targets := []OriginTarget{{Name: "skill-a", SkillDir: skillDir, Origin: origin}}
+	res, err := RefreshOriginGroup(OriginGroup{Source: src, RefKind: registry.RefDefaultBranch, Targets: targets}, Options{RegistryDir: regDir, DataDir: dataDir})
+	if err != nil {
+		t.Fatalf("RefreshOriginGroup: %v", err)
+	}
+	if res.CommitBefore != head || res.CommitAfter != head {
+		t.Fatalf("commit changed unexpectedly: %+v", res)
+	}
+	if res.Written != 0 || len(res.Failures) != 0 {
+		t.Fatalf("unchanged tracking group must skip rewrite: %+v", res)
+	}
+	if got := readSkillFile(t, skillDir); got != validSkillV2 {
+		t.Fatalf("registry should stay untouched on skip, got %q", got)
+	}
+
+	// Registry 原件被直接编辑（内容与 cache 不一致）→ 必须回写恢复。
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("---\nname: skill-a\ndescription: edited\n---\nedited body\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	res, err = RefreshOriginGroup(OriginGroup{Source: src, RefKind: registry.RefDefaultBranch, Targets: targets}, Options{RegistryDir: regDir, DataDir: dataDir})
+	if err != nil {
+		t.Fatalf("RefreshOriginGroup (edited): %v", err)
+	}
+	if res.Written != 1 {
+		t.Fatalf("edited registry must trigger rewrite: %+v", res)
+	}
+	if got := readSkillFile(t, skillDir); got != validSkillV2 {
+		t.Fatalf("content = %q, want v2", got)
+	}
+
+	// origin.Commit 落后 → 即使内容一致也必须回写并更新 origin。
+	origin.Commit = "0000000000000000000000000000000000000000"
+	if err := reg.WriteOrigin(skillDir, origin); err != nil {
+		t.Fatal(err)
+	}
+	targets = []OriginTarget{{Name: "skill-a", SkillDir: skillDir, Origin: origin}}
+	res, err = RefreshOriginGroup(OriginGroup{Source: src, RefKind: registry.RefDefaultBranch, Targets: targets}, Options{RegistryDir: regDir, DataDir: dataDir})
+	if err != nil {
+		t.Fatalf("RefreshOriginGroup (behind): %v", err)
+	}
+	if res.Written != 1 {
+		t.Fatalf("stale origin must trigger rewrite: %+v", res)
+	}
+	if read := reg.ReadOrigin(skillDir); !read.Valid || read.Origin.Commit != head {
+		t.Fatalf("origin commit not refreshed: %+v", read)
+	}
+}

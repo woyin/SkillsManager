@@ -61,11 +61,8 @@ func checkRegistryIntegrity() []checkResult {
 	var results []checkResult
 	reg := registry.New(RegistryDir)
 
-	// 1) 跨 category 同名冲突。
-	results = append(results, checkConflicts(reg))
-
-	// 2) Orphan 与坏 metadata 分类统计。
-	originals, err := reg.ListAllOriginals()
+	// 单遍扫描：一次目录遍历同时得到跨 category 冲突与每个原件的 provenance 分类。
+	originals, conflicts, err := reg.ScanIntegrity()
 	if err != nil {
 		results = append(results, checkResult{
 			Name: "Registry provenance", Status: "warn",
@@ -73,7 +70,12 @@ func checkRegistryIntegrity() []checkResult {
 		})
 		return results
 	}
-	class := classifyOriginals(reg, originals)
+
+	// 1) 跨 category 同名冲突。
+	results = append(results, conflictsResult(conflicts))
+
+	// 2) Orphan 与坏 metadata 分类统计（复用扫描已填充的 OriginHasFile/OriginValid）。
+	class := classifyOriginals(originals)
 	results = append(results, class.orphanResult())
 	results = append(results, class.metadataResult())
 	return results
@@ -88,6 +90,11 @@ func checkConflicts(reg *registry.Registry) checkResult {
 			Message: fmt.Sprintf("scanning conflicts: %v", err),
 		}
 	}
+	return conflictsResult(conflicts)
+}
+
+// conflictsResult 把冲突列表渲染为结果项。
+func conflictsResult(conflicts []registry.NameConflictError) checkResult {
 	if len(conflicts) == 0 {
 		return checkResult{Name: "Registry conflicts", Status: "pass", Message: "no duplicate names"}
 	}
@@ -109,7 +116,8 @@ type originalClass struct {
 }
 
 // classifyOriginals 按 Class 与 origin 有效性对 registry 原件分类。
-func classifyOriginals(reg *registry.Registry, originals []registry.RegistryOriginal) originalClass {
+// 直接使用扫描时填充的 OriginHasFile/OriginValid，不再重复读盘。
+func classifyOriginals(originals []registry.RegistryOriginal) originalClass {
 	var c originalClass
 	for _, o := range originals {
 		switch o.Class {
@@ -123,7 +131,7 @@ func classifyOriginals(reg *registry.Registry, originals []registry.RegistryOrig
 			c.snapshot++
 		}
 		// 坏 metadata：有 OriginFile 但不可解析/无效。
-		if read := reg.ReadOrigin(o.Path); read.HasFile && !read.Valid {
+		if o.OriginHasFile && !o.OriginValid {
 			c.badMeta = append(c.badMeta, o.Name)
 		}
 	}

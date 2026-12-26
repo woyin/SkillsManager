@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -170,6 +171,81 @@ func TestWriteRegistryListJSONGlobalOnly(t *testing.T) {
 	}
 	if len(inventory.Skills) != 1 || inventory.Skills[0].Name != "base-skill" || inventory.Skills[0].Category != registry.Global {
 		t.Fatalf("global-only skills JSON = %#v", inventory.Skills)
+	}
+}
+
+// TestScanSkillDirClassifiesTypesFromDirEntry 验证 scanSkillDir 在复用
+// DirEntry.Type() 后仍正确区分 symlink/dir、跳过 .gitkeep，并按名排序。
+func TestScanSkillDirClassifiesTypesFromDirEntry(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "skills")
+	if err := os.MkdirAll(filepath.Join(dir, "real-dir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(root, "target")
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(dir, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".gitkeep"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "plain-file"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	got := scanSkillDir(dir)
+	want := []scannedEntry{
+		{name: "linked", typ: "symlink"},
+		{name: "plain-file", typ: "dir"},
+		{name: "real-dir", typ: "dir"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("scanSkillDir = %+v, want %+v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("scanSkillDir[%d] = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+}
+
+// TestScanSkillDirMissingDirReturnsNil 验证目录不可读时仍返回 nil。
+func TestScanSkillDirMissingDirReturnsNil(t *testing.T) {
+	if got := scanSkillDir(filepath.Join(t.TempDir(), "does-not-exist")); got != nil {
+		t.Fatalf("scanSkillDir(missing) = %+v, want nil", got)
+	}
+}
+
+// BenchmarkScanSkillDir 基准：单次 --installed 目录扫描。
+func BenchmarkScanSkillDir(b *testing.B) {
+	root := b.TempDir()
+	dir := filepath.Join(root, "skills")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		b.Fatal(err)
+	}
+	target := filepath.Join(root, "target")
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		b.Fatal(err)
+	}
+	for i := 0; i < 20; i++ {
+		name := fmt.Sprintf("skill-%02d", i)
+		if err := os.MkdirAll(filepath.Join(dir, name), 0o755); err != nil {
+			b.Fatal(err)
+		}
+		linkName := fmt.Sprintf("link-%02d", i)
+		if err := os.Symlink(target, filepath.Join(dir, linkName)); err != nil {
+			b.Fatal(err)
+		}
+	}
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if entries := scanSkillDir(dir); len(entries) != 40 {
+			b.Fatalf("entries = %d, want 40", len(entries))
+		}
 	}
 }
 

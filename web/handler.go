@@ -19,9 +19,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"path/filepath"
-	"runtime"
 	"sync"
 
+	"github.com/woyin/skills-manager/internal/concurrency"
 	"github.com/woyin/skills-manager/internal/db"
 	"github.com/woyin/skills-manager/internal/health"
 	"github.com/woyin/skills-manager/internal/registry"
@@ -44,7 +44,6 @@ type Handler struct {
 	profilesDir    string
 	currentProject string
 	detectTools    func() []tool.Tool
-
 }
 
 // skillQualitySummary 是注册表总览中单个技能的质量与来源摘要。
@@ -56,6 +55,9 @@ type skillQualitySummary struct {
 	SourceKind  string `json:"source_kind,omitempty"`
 	RefKind     string `json:"ref_kind,omitempty"`
 }
+
+// registryQualityMaxWorkers 限制 /api/registry 质量聚合的并发 worker 数。
+const registryQualityMaxWorkers = 8
 
 // registryResponse 是 /api/registry 端点的返回载荷。
 type registryResponse struct {
@@ -161,9 +163,11 @@ func (h *Handler) handleRegistry(w http.ResponseWriter, r *http.Request) {
 	}
 
 	type evalTask struct {
-		key  string
-		rel  string
-		path string
+		key         string
+		rel         string
+		updateClass string
+		sourceKind  string
+		refKind     string
 	}
 
 	skills := make(map[string][]string, len(skillDetails))
@@ -172,10 +176,14 @@ func (h *Handler) handleRegistry(w http.ResponseWriter, r *http.Request) {
 		names := make([]string, 0, len(items))
 		for _, item := range items {
 			names = append(names, item.Name)
+			// provenance/UpdateClass 直接取自 ItemDetail（ListSkillDetails 已读过
+			// 一次 .sm-origin.json），避免每个技能再读一次 origin 文件。
 			tasks = append(tasks, evalTask{
-				key:  cat + "/" + item.Name,
-				rel:  filepath.Join(cat, item.Name),
-				path: item.Path,
+				key:         cat + "/" + item.Name,
+				rel:         filepath.Join(cat, item.Name),
+				updateClass: string(item.OriginUpdateClass()),
+				sourceKind:  item.SourceKind,
+				refKind:     item.RefKind,
 			})
 		}
 		skills[cat] = names
@@ -189,54 +197,19 @@ func (h *Handler) handleRegistry(w http.ResponseWriter, r *http.Request) {
 	quality := make(map[string]skillQualitySummary, len(tasks))
 	if len(tasks) > 0 {
 		results := make([]skillQualitySummary, len(tasks))
-		workers := runtime.GOMAXPROCS(0)
-		if workers > len(tasks) {
-			workers = len(tasks)
-		}
-		if workers <= 1 {
-			for i, t := range tasks {
-				score, lint := h.registry.EvaluateSkill(t.rel)
-				origin := h.registry.ReadOrigin(t.path)
-				errCount, warnCount := countLintFindings(lint)
-				results[i] = skillQualitySummary{
-					Score:       score.Total,
-					Errors:      errCount,
-					Warnings:    warnCount,
-					UpdateClass: string(origin.Class),
-					SourceKind:  string(origin.Origin.SourceKind),
-					RefKind:     string(origin.Origin.RefKind),
-				}
+		concurrency.RunIndexed(len(tasks), registryQualityMaxWorkers, func(i int) {
+			t := tasks[i]
+			score, lint := h.registry.EvaluateSkill(t.rel)
+			errCount, warnCount := countLintFindings(lint)
+			results[i] = skillQualitySummary{
+				Score:       score.Total,
+				Errors:      errCount,
+				Warnings:    warnCount,
+				UpdateClass: t.updateClass,
+				SourceKind:  t.sourceKind,
+				RefKind:     t.refKind,
 			}
-		} else {
-			jobs := make(chan int, len(tasks))
-			for i := range tasks {
-				jobs <- i
-			}
-			close(jobs)
-
-			var wg sync.WaitGroup
-			wg.Add(workers)
-			for w := 0; w < workers; w++ {
-				go func() {
-					defer wg.Done()
-					for i := range jobs {
-						t := tasks[i]
-						score, lint := h.registry.EvaluateSkill(t.rel)
-						origin := h.registry.ReadOrigin(t.path)
-						errCount, warnCount := countLintFindings(lint)
-						results[i] = skillQualitySummary{
-							Score:       score.Total,
-							Errors:      errCount,
-							Warnings:    warnCount,
-							UpdateClass: string(origin.Class),
-							SourceKind:  string(origin.Origin.SourceKind),
-							RefKind:     string(origin.Origin.RefKind),
-						}
-					}
-				}()
-			}
-			wg.Wait()
-		}
+		})
 		for i, t := range tasks {
 			quality[t.key] = results[i]
 		}

@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/woyin/skills-manager/internal/curation"
@@ -108,6 +109,10 @@ func (h *Handler) handleProfiles(w http.ResponseWriter, r *http.Request) {
 	}
 	sort.Strings(names)
 
+	// 预先扫描一次 Registry 建立内存索引：避免 P 个 Profile × K 个成员
+	// 反复对磁盘做 ReadDir/Stat（原实现是 P×K 次全表查找）。
+	idx := h.buildRegistryIndex()
+
 	items := make([]profileItem, 0, len(names))
 	for _, name := range names {
 		p, loadErr := loader.Load(name)
@@ -123,7 +128,7 @@ func (h *Handler) handleProfiles(w http.ResponseWriter, r *http.Request) {
 		}
 		skills := nonNilStrings(p.Skills)
 		mcps := nonNilStrings(p.MCP)
-		issues := h.validateProfileMembers(skills, mcps)
+		issues := validateProfileMembers(idx, skills, mcps)
 		items = append(items, profileItem{
 			Name:   name,
 			Skills: skills,
@@ -135,26 +140,87 @@ func (h *Handler) handleProfiles(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, items)
 }
 
-func (h *Handler) validateProfileMembers(skills, mcps []string) []string {
+// registryIndex 是一次 Registry 扫描得到的只读内存索引，供 /api/profiles
+// 对任意多个 Profile 成员做 O(1) 校验。
+type registryIndex struct {
+	// skillPaths 收集 skills 下的相对路径（category 名与 "category/name"），
+	// 复现原 os.Stat(skills/<member>) 的 category 级引用兼容判据。
+	skillPaths map[string]struct{}
+	// skillCats 把技能名映射到其出现的全部分类（用于同名冲突检测）。
+	skillCats map[string][]string
+	mcpNames  map[string]struct{}
+}
+
+// buildRegistryIndex 只调用一次 ListSkills 与 ListMCP 构建索引。
+// 扫描失败时退化为空索引（成员将被报告为不存在），不使整个请求失败。
+func (h *Handler) buildRegistryIndex() *registryIndex {
+	idx := &registryIndex{
+		skillPaths: make(map[string]struct{}),
+		skillCats:  make(map[string][]string),
+		mcpNames:   make(map[string]struct{}),
+	}
+	if skills, err := h.registry.ListSkills(); err == nil {
+		for cat, names := range skills {
+			idx.skillPaths[cat] = struct{}{}
+			for _, n := range names {
+				idx.skillPaths[cat+"/"+n] = struct{}{}
+				idx.skillCats[n] = append(idx.skillCats[n], cat)
+			}
+		}
+	}
+	if mcps, err := h.registry.ListMCP(); err == nil {
+		for _, m := range mcps {
+			idx.mcpNames[m] = struct{}{}
+		}
+	}
+	return idx
+}
+
+// validateProfileMembers 用内存索引校验成员，错误文案与 ResolveUniqueSkill
+// 保持一致（*registry.NameNotFoundError / *registry.NameConflictError）。
+func validateProfileMembers(idx *registryIndex, skills, mcps []string) []string {
 	issues := make([]string, 0)
 	for _, s := range skills {
-		if _, err := os.Stat(filepath.Join(h.registry.Dir(), "skills", s)); err == nil {
+		if _, ok := idx.skillPaths[s]; ok {
 			continue // 兼容 category 级引用
 		}
-		if _, err := h.registry.ResolveUniqueSkill(s); err != nil {
-			issues = append(issues, fmt.Sprintf("skill %q: %v", s, err))
+		switch cats := idx.skillCats[s]; len(cats) {
+		case 0:
+			issues = append(issues, fmt.Sprintf("skill %q: %v", s, &registry.NameNotFoundError{Name: s}))
+		case 1:
+			// 唯一命中：合法。
+		default:
+			sorted := append([]string(nil), cats...)
+			sort.Strings(sorted)
+			issues = append(issues, fmt.Sprintf("skill %q: %v", s, &registry.NameConflictError{Name: s, Categories: sorted}))
 		}
 	}
 	for _, m := range mcps {
-		if _, err := os.Stat(h.registry.GetMCPPath(m)); err != nil {
+		if _, ok := idx.mcpNames[m]; !ok {
 			issues = append(issues, fmt.Sprintf("mcp %q: not found in registry", m))
 		}
 	}
 	return issues
 }
 
+// isSafePathSegment 报告 s 是否可安全用作 Registry 下的单个路径段：
+// 非空、非 "." / ".."、不含路径分隔符或 ".."、且 filepath.Base(s) == s。
+func isSafePathSegment(s string) bool {
+	if s == "" || s == "." || s == ".." {
+		return false
+	}
+	if strings.ContainsAny(s, "/\\") || strings.Contains(s, "..") {
+		return false
+	}
+	return filepath.Base(s) == s
+}
+
 // handleSkill 返回单个已注册技能的评分、Lint 发现、Origin 元数据与 SKILL.md 文本。
-// 目标严格从 ListSkillDetails 查找，杜绝路径穿越。
+//
+// 性能（D4）：不再调用 ListSkillDetails 做全表扫描，而是校验 name/category 为
+// 安全路径段后用 FindSkillCategories 按 category 过滤定位单个技能（O(C)）；
+// 评分与 Lint 由 EvaluateSkill 一次读 SKILL.md 得到，origin 只读一次，
+// LastUpdated 由单次 os.Stat 得到。
 func (h *Handler) handleSkill(w http.ResponseWriter, r *http.Request) {
 	if !requireGET(w, r) {
 		return
@@ -165,23 +231,23 @@ func (h *Handler) handleSkill(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "missing required query parameter: name")
 		return
 	}
+	// 防路径穿越：非法路径段一律按"未找到"处理（不泄露磁盘信息）。
+	if !isSafePathSegment(name) || (category != "" && !isSafePathSegment(category)) {
+		writeError(w, http.StatusNotFound, fmt.Sprintf("skill %q not found in registry", name))
+		return
+	}
 
-	details, err := h.registry.ListSkillDetails()
+	found, err := h.registry.FindSkillCategories(name)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "listing skill details: "+err.Error())
 		return
 	}
-
-	var matches []registry.ItemDetail
-	for cat, items := range details {
-		if category != "" && cat != category {
+	matches := make([]registry.SkillMatch, 0, len(found))
+	for _, m := range found {
+		if category != "" && m.Category != category {
 			continue
 		}
-		for _, item := range items {
-			if item.Name == name {
-				matches = append(matches, item)
-			}
-		}
+		matches = append(matches, m)
 	}
 	if len(matches) == 0 {
 		writeError(w, http.StatusNotFound, fmt.Sprintf("skill %q not found in registry", name))
@@ -192,11 +258,23 @@ func (h *Handler) handleSkill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	item := matches[0]
-	rel := filepath.Join(item.Category, item.Name)
-	score := h.registry.ScoreSkill(rel)
-	lint := h.registry.LintSkill(rel)
-	originRead := h.registry.ReadOrigin(item.Path)
+	match := matches[0]
+	// 单次 os.Stat：既确认目标是技能目录（与 ListSkillDetails 的目录语义一致），
+	// 又提供 LastUpdated。
+	info, statErr := os.Stat(match.Path)
+	if statErr != nil || !info.IsDir() {
+		writeError(w, http.StatusNotFound, fmt.Sprintf("skill %q not found in registry", name))
+		return
+	}
+	rel := filepath.Join(match.Category, name)
+	score, lint := h.registry.EvaluateSkill(rel)
+	originRead := h.registry.ReadOrigin(match.Path)
+	sourceURL := ""
+	if originRead.Valid && originRead.Origin.Source != "" {
+		sourceURL = originRead.Origin.Source
+	} else if remote := registry.SkillGitRemoteURL(match.Path); remote != "" {
+		sourceURL = remote
+	}
 
 	findings := make([]lintFindingItem, 0, len(lint.Findings))
 	errCount, warnCount := countLintFindings(lint)
@@ -208,18 +286,18 @@ func (h *Handler) handleSkill(w http.ResponseWriter, r *http.Request) {
 		findings = append(findings, lintFindingItem{Level: level, Message: f.Message})
 	}
 
-	content, truncated, readErr := readSkillMarkdown(filepath.Join(item.Path, "SKILL.md"))
+	content, truncated, readErr := readSkillMarkdown(filepath.Join(match.Path, "SKILL.md"))
 	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
 		writeError(w, http.StatusInternalServerError, "reading SKILL.md: "+readErr.Error())
 		return
 	}
 
 	writeJSON(w, skillDetailResponse{
-		Name:        item.Name,
-		Category:    item.Category,
-		Path:        item.Path,
-		SourceURL:   item.SourceURL,
-		LastUpdated: item.LastUpdated,
+		Name:        name,
+		Category:    match.Category,
+		Path:        match.Path,
+		SourceURL:   sourceURL,
+		LastUpdated: info.ModTime().UTC().Format("2006-01-02T15:04:05Z"),
 		Origin: skillOriginDetail{
 			HasFile:     originRead.HasFile,
 			Valid:       originRead.Valid,

@@ -26,6 +26,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -140,12 +141,17 @@ type SkillResolution struct {
 }
 
 // RegistryOriginal 描述一个 Registry 原件条目，含其 update 分类。
+// OriginHasFile / OriginValid 与 OriginRead.HasFile / Valid 同义，由
+// ListAllOriginals / ScanIntegrity 一次扫描填充，避免调用方重复读盘。
 type RegistryOriginal struct {
 	Name     string
 	Category string
 	Path     string
 	Class    UpdateClass
 	Origin   SkillOrigin
+
+	OriginHasFile bool // 是否存在 OriginFile
+	OriginValid   bool // 文件存在且可解析且 Source 非空
 }
 
 // NameConflictError 在 name 跨多 category 出现时返回（违反全局唯一不变量）。
@@ -418,15 +424,31 @@ func (r *Registry) FindConflicts() ([]NameConflictError, error) {
 // ListAllOriginals 遍历整个 Registry，对每个原件读取 origin 并分类。
 // 用于 update 默认范围、doctor 诊断、list registry view。
 func (r *Registry) ListAllOriginals() ([]RegistryOriginal, error) {
+	originals, _, err := r.ScanIntegrity()
+	return originals, err
+}
+
+// ScanIntegrity 单遍扫描整个 Registry：一次目录遍历同时得到
+//   - originals：每个原件（含 Class/Origin/OriginHasFile/OriginValid），
+//     按 category 然后 name 排序；
+//   - conflicts：跨 category 同名冲突，按 name 排序，每个 conflict 的
+//     Categories 已排序。
+//
+// 语义与 FindConflicts + ListAllOriginals 完全等价，但只遍历目录一次，
+// 每个原件的 origin 只读一次（有界并发读取，结果按索引回填，保证确定性）。
+// 供 doctor 等需要同时判断冲突与 provenance 的调用方使用。
+func (r *Registry) ScanIntegrity() ([]RegistryOriginal, []NameConflictError, error) {
 	skillsDir := r.skillsDir()
 	categories, err := os.ReadDir(skillsDir)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, nil
+			return nil, nil, nil
 		}
-		return nil, err
+		return nil, nil, err
 	}
+
 	var originals []RegistryOriginal
+	locations := make(map[string][]SkillMatch)
 	for _, cat := range categories {
 		if !cat.IsDir() {
 			continue
@@ -441,22 +463,92 @@ func (r *Registry) ListAllOriginals() ([]RegistryOriginal, error) {
 				continue
 			}
 			dir := filepath.Join(catDir, s.Name())
-			read := r.ReadOrigin(dir)
 			originals = append(originals, RegistryOriginal{
 				Name:     s.Name(),
 				Category: cat.Name(),
 				Path:     dir,
-				Class:    read.Class,
-				Origin:   read.Origin,
+			})
+			locations[s.Name()] = append(locations[s.Name()], SkillMatch{
+				Path:     dir,
+				Category: cat.Name(),
 			})
 		}
 	}
-	// 稳定输出：按 category 然后 name 排序。
+
+	// 稳定输出：按 category 然后 name 排序（与 ListAllOriginals 一致）。
 	sort.Slice(originals, func(i, j int) bool {
 		if originals[i].Category != originals[j].Category {
 			return originals[i].Category < originals[j].Category
 		}
 		return originals[i].Name < originals[j].Name
 	})
-	return originals, nil
+
+	// 有界并发读取 origin，按切片索引回填，顺序确定。
+	r.fillOriginals(originals)
+
+	var conflicts []NameConflictError
+	for name, locs := range locations {
+		if len(locs) < 2 {
+			continue
+		}
+		cats := make([]string, 0, len(locs))
+		paths := make([]string, 0, len(locs))
+		for _, l := range locs {
+			cats = append(cats, l.Category)
+			paths = append(paths, l.Path)
+		}
+		sort.Strings(cats)
+		conflicts = append(conflicts, NameConflictError{
+			Name:       name,
+			Categories: cats,
+			Paths:      paths,
+		})
+	}
+	sort.Slice(conflicts, func(i, j int) bool {
+		return conflicts[i].Name < conflicts[j].Name
+	})
+	return originals, conflicts, nil
+}
+
+// originReadConcurrency 是并发读取 origin 文件的上限，避免大 Registry 上
+// 无界 goroutine 或过高的文件描述符压力。
+const originReadConcurrency = 8
+
+// fillOriginals 并发读取 originals 中每个 Path 的 provenance 并回填。
+// 结果按索引写入，调用方看到的顺序与切片顺序一致（确定性）。
+func (r *Registry) fillOriginals(originals []RegistryOriginal) {
+	workers := originReadConcurrency
+	if len(originals) < workers {
+		workers = len(originals)
+	}
+	if workers <= 1 {
+		for i := range originals {
+			applyOriginRead(&originals[i], ReadOriginDir(originals[i].Path))
+		}
+		return
+	}
+	var wg sync.WaitGroup
+	idx := make(chan int)
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range idx {
+				applyOriginRead(&originals[i], ReadOriginDir(originals[i].Path))
+			}
+		}()
+	}
+	for i := range originals {
+		idx <- i
+	}
+	close(idx)
+	wg.Wait()
+}
+
+// applyOriginRead 把一次 ReadOriginDir 的结果写入 RegistryOriginal。
+func applyOriginRead(dst *RegistryOriginal, read OriginRead) {
+	dst.Class = read.Class
+	dst.Origin = read.Origin
+	dst.OriginHasFile = read.HasFile
+	dst.OriginValid = read.Valid
 }

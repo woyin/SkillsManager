@@ -245,7 +245,10 @@ func updateCollectedTargets(targets installedUpdateTargets, projectDir string) e
 			u, s, e, written := reportOriginGroupResult(g, res, err)
 			rewritten = append(rewritten, written...)
 			summary.addCounts(u, s, e)
-			if e == 0 && u > 0 {
+			// 组刷新无错误且非 pinned 时，即使本次未重写原件（u == 0，例如
+			// tracking 源 commit 与原件内容均未变化），项目内指向该原件的
+			// symlink 仍可能已被替换，需要刷新项目锁文件哈希。
+			if e == 0 && !res.Pinned && !g.IsPinned() {
 				for _, target := range g.Targets {
 					if targets.projectLinks[target.SkillDir] {
 						refreshed = append(refreshed, target)
@@ -450,11 +453,17 @@ func reportOriginGroupResult(g updater.OriginGroup, res updater.GroupResult, err
 		return 0, 0, len(g.Targets), nil
 	}
 	printOriginFailures(res.Failures)
-	for _, t := range refreshedTargets(g.Targets, res.Failures) {
+	refreshed := refreshedTargets(g.Targets, res.Failures)
+	// 一次扫描所有全局+项目技能目录，避免在技能循环里重复 Lstat 全部工具目录。
+	var copyIdx copyInstallIndex
+	if len(refreshed) > 0 {
+		copyIdx = buildCopyInstallIndex()
+	}
+	for _, t := range refreshed {
 		// 只有本次真正写入的技能才进入历史清理范围。
 		written = append(written, t.Name)
 		// Registry 内容更新不会传播到 --copy 实体：仅对成功写入的技能提示。
-		warnCopyInstallsStale(t.Name)
+		warnCopyInstallsStaleWith(copyIdx, t.Name)
 	}
 	errN := len(res.Failures)
 
@@ -489,8 +498,9 @@ func rewriteOriginSkills(cacheDir string, skills []originSkillTarget) (okN, errN
 	written, failures := updater.RewriteOriginTargets(cacheDir, toOriginTargets(skills), originOptions())
 	printOriginFailures(failures)
 	if written > 0 {
+		idx := buildCopyInstallIndex()
 		for _, s := range skills {
-			warnCopyInstallsStale(s.name)
+			warnCopyInstallsStaleWith(idx, s.name)
 		}
 	}
 	return written, len(failures)
@@ -746,30 +756,61 @@ func printPullOutcome(outMu *sync.Mutex, repo namedRepo, skipped, ok bool, err e
 	}
 }
 
-// warnCopyInstallsStale 提示：registry 已更新，但 agent 目录里若是 --copy
-// 实体目录则不会自动同步，需重装或改用 symlink。
-func warnCopyInstallsStale(skillName string) {
-	var paths []string
-	for _, t := range tool.AllTools() {
-		// 全局
-		if t.SkillDir != "" {
-			p := filepath.Join(tool.GetGlobalSkillDir(t), skillName)
-			if info, err := os.Lstat(p); err == nil && info.Mode()&os.ModeSymlink == 0 {
-				paths = append(paths, p)
+// copyInstallIndex 是一次性扫描得到的“非 symlink 已安装技能实体”索引：
+// skillName → 该技能在全局/项目 agent 目录中的实体路径。
+// 让 warnCopyInstallsStale 在技能循环外只扫描目录一次，而不是每个技能都
+// 遍历全部工具目录并重复 Lstat。
+type copyInstallIndex struct {
+	byName map[string][]string
+}
+
+// buildCopyInstallIndex 收集并去重存在的全局 + 项目技能目录，只读一次目录项。
+func buildCopyInstallIndex() copyInstallIndex {
+	idx := copyInstallIndex{byName: make(map[string][]string)}
+	seenDir := make(map[string]bool)
+	scan := func(dir string) {
+		if dir == "" || seenDir[dir] {
+			return
+		}
+		seenDir[dir] = true
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return // 目录不存在或不可读：该 scope 未安装
+		}
+		for _, e := range entries {
+			p := filepath.Join(dir, e.Name())
+			info, err := os.Lstat(p)
+			if err != nil || info.Mode()&os.ModeSymlink != 0 {
+				continue // symlink（Link Install）不在提示范围内
 			}
+			idx.byName[e.Name()] = append(idx.byName[e.Name()], p)
+		}
+	}
+	// 全局
+	for _, t := range tool.AllTools() {
+		if t.SkillDir != "" {
+			scan(tool.GetGlobalSkillDir(t))
 		}
 	}
 	// 当前项目
 	if wd, err := os.Getwd(); err == nil {
 		for _, t := range tool.AllTools() {
-			if d := tool.GetProjectSkillDir(t, wd); d != "" {
-				p := filepath.Join(d, skillName)
-				if info, err := os.Lstat(p); err == nil && info.Mode()&os.ModeSymlink == 0 {
-					paths = append(paths, p)
-				}
-			}
+			scan(tool.GetProjectSkillDir(t, wd))
 		}
 	}
+	return idx
+}
+
+// warnCopyInstallsStale 提示：registry 已更新，但 agent 目录里若是 --copy
+// 实体目录则不会自动同步，需重装或改用 symlink。
+// 单技能便捷入口：自行构建一次索引（批量调用请用 warnCopyInstallsStaleWith）。
+func warnCopyInstallsStale(skillName string) {
+	warnCopyInstallsStaleWith(buildCopyInstallIndex(), skillName)
+}
+
+// warnCopyInstallsStaleWith 用预构建索引输出单个技能的 --copy 提示。
+func warnCopyInstallsStaleWith(idx copyInstallIndex, skillName string) {
+	paths := idx.byName[skillName]
 	if len(paths) == 0 {
 		return
 	}

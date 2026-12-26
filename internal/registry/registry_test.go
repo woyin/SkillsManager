@@ -251,6 +251,71 @@ func TestListSkillDetailsIncludesSourceAndLastUpdated(t *testing.T) {
 	}
 }
 
+// TestItemDetailOriginUpdateClassMatchesReadOrigin 保证 ItemDetail 派生的
+// UpdateClass 与 ReadOrigin 的 Class 语义 100% 一致（含 .git 兜底与损坏 origin），
+// 这样 /api/registry 才能省去每个技能的重复 ReadOrigin。
+func TestItemDetailOriginUpdateClassMatchesReadOrigin(t *testing.T) {
+	t.Parallel()
+	regDir := setupTestRegistry(t)
+	reg := New(regDir)
+
+	makeSkill := func(category, name string, origin *SkillOrigin, withGitRemote bool) string {
+		dir := filepath.Join(regDir, "skills", category, name)
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		if withGitRemote {
+			os.MkdirAll(filepath.Join(dir, ".git"), 0755)
+			cfg := "[remote \"origin\"]\n\turl = https://github.com/user/" + name + ".git\n"
+			if err := os.WriteFile(filepath.Join(dir, ".git", "config"), []byte(cfg), 0644); err != nil {
+				t.Fatalf("git config: %v", err)
+			}
+		}
+		if origin != nil {
+			if err := reg.WriteOrigin(dir, *origin); err != nil {
+				t.Fatalf("WriteOrigin: %v", err)
+			}
+		}
+		return dir
+	}
+
+	makeSkill("global", "track-skill", &SkillOrigin{SourceKind: SourceGit, Source: "o/r", RefKind: RefDefaultBranch}, false)
+	makeSkill("global", "pin-skill", &SkillOrigin{SourceKind: SourceGit, Source: "o/r", Ref: "v1", RefKind: RefTag}, false)
+	makeSkill("global", "snap-skill", &SkillOrigin{SourceKind: SourceLocalSnapshot, Source: "/local"}, false)
+	makeSkill("global", "orphan-skill", nil, false)
+	makeSkill("global", "gitonly-skill", nil, true)
+	corruptDir := makeSkill("global", "corrupt-skill", nil, true)
+	if err := os.WriteFile(filepath.Join(corruptDir, OriginFile), []byte("{not-json"), 0644); err != nil {
+		t.Fatalf("corrupt origin: %v", err)
+	}
+
+	details, err := reg.ListSkillDetails()
+	if err != nil {
+		t.Fatalf("ListSkillDetails: %v", err)
+	}
+	items := details["global"]
+	if len(items) != 6 {
+		t.Fatalf("got %d items, want 6: %+v", len(items), items)
+	}
+	want := map[string]UpdateClass{
+		"track-skill":   ClassTracking,
+		"pin-skill":     ClassPinned,
+		"snap-skill":    ClassSnapshot,
+		"orphan-skill":  ClassOrphan,
+		"gitonly-skill": ClassOrphan,
+		"corrupt-skill": ClassOrphan,
+	}
+	for _, item := range items {
+		read := reg.ReadOrigin(item.Path)
+		if got := item.OriginUpdateClass(); got != read.Class {
+			t.Errorf("%s: OriginUpdateClass = %q, ReadOrigin.Class = %q", item.Name, got, read.Class)
+		}
+		if w, ok := want[item.Name]; ok && read.Class != w {
+			t.Errorf("%s: ReadOrigin.Class = %q, want %q", item.Name, read.Class, w)
+		}
+	}
+}
+
 func TestAddMCP(t *testing.T) {
 	t.Parallel()
 	regDir := setupTestRegistry(t)

@@ -17,7 +17,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"sync"
+
+	"github.com/woyin/skills-manager/internal/concurrency"
 )
 
 // ── 技能添加 ──
@@ -408,24 +409,14 @@ func (r *Registry) ListSkillDetails() (map[string][]ItemDetail, error) {
 			continue
 		}
 		details := make([]ItemDetail, len(candidates))
-		if len(candidates) > 1 {
-			var wg sync.WaitGroup
-			wg.Add(len(candidates))
-			for i := range candidates {
-				go func(i int) {
-					defer wg.Done()
-					c := candidates[i]
-					// 复用 entry 自带的 Info，省去一次 os.Stat。
-					info, _ := c.entry.Info()
-					details[i] = itemDetailFromInfo(c.name, cat.Name(), c.path, info)
-				}(i)
-			}
-			wg.Wait()
-		} else {
-			c := candidates[0]
+		// 有界 worker 池：避免为每个技能无界起 goroutine（大注册表下会瞬间
+		// 创建成百上千 goroutine 并压垮文件描述符/调度器）。
+		concurrency.RunIndexed(len(candidates), listSkillDetailsMaxWorkers, func(i int) {
+			c := candidates[i]
+			// 复用 entry 自带的 Info，省去一次 os.Stat。
 			info, _ := c.entry.Info()
-			details[0] = itemDetailFromInfo(c.name, cat.Name(), c.path, info)
-		}
+			details[i] = itemDetailFromInfo(c.name, cat.Name(), c.path, info)
+		})
 		sort.Slice(details, func(i, j int) bool {
 			return details[i].Name < details[j].Name
 		})
@@ -463,6 +454,10 @@ func (r *Registry) GetSkillPath(name, category, special string) (string, error) 
 	return found, nil
 }
 
+// listSkillDetailsMaxWorkers 限制 ListSkillDetails 的并发 worker 数上限。
+// 实际 worker 数还会被 runtime.NumCPU() 与任务数夹逼（见 concurrency.RunIndexed）。
+const listSkillDetailsMaxWorkers = 8
+
 // ── 技能与 MCP 列举共享的辅助函数 ──
 
 // itemDetailFromInfo 用已获得的 FileInfo 构造一条 ItemDetail。
@@ -482,29 +477,52 @@ func itemDetailFromInfo(name, category, path string, info os.FileInfo) ItemDetai
 		Path:        path,
 		LastUpdated: lastUpdated,
 	}
-	if origin, ok := skillOriginForExport(path); ok {
+	// 只读一次 .sm-origin.json：得到 provenance 投影（无可用 origin 时退回
+	// .git 远端），并让 OriginUpdateClass 能免读盘派生 UpdateClass。
+	read := ReadOriginDir(path)
+	if read.Valid && read.Origin.Source != "" {
+		origin := read.Origin
 		detail.SourceURL = origin.Source
 		detail.SourceKind = string(origin.SourceKind)
 		detail.Ref = origin.Ref
 		detail.RefKind = string(origin.RefKind)
 		detail.SubPath = origin.SubPath
 		detail.Commit = origin.Commit
+	} else if remote := gitRemoteURL(path); remote != "" {
+		// 旧版整仓克隆条的兜底：无可用 origin 时退回 .git 远端。
+		detail.SourceURL = remote
+		detail.SourceKind = string(SourceGit)
 	}
 	return detail
 }
 
-// skillOriginForExport 返回技能的 provenance：优先 .sm-origin.json（目录副本
-// 不含 .git 时唯一来源，兼容旧 schema），缺失或损坏时退回 .git 远端。
-// 兜底值与 origin 的差别是 SubPath 为空：无法断言技能在仓库内的位置，
-// 导入端必须按 frontmatter name 重新定位，而不是假定仓库根。
-func skillOriginForExport(skillDir string) (SkillOrigin, bool) {
-	if read := ReadOriginDir(skillDir); read.Valid && read.Origin.Source != "" {
-		return read.Origin, true
+// OriginUpdateClass 从 ItemDetail 已有的 provenance 字段派生 UpdateClass，
+// 使 /api/registry 无需为每个技能再调用 ReadOrigin。
+//
+// 语义必须与 ReadOriginDir 的 Class 完全一致：
+//   - 无可用 origin（含仅有 .git 远端的旧式兜底）→ ClassOrphan；
+//   - local-snapshot → ClassSnapshot；
+//   - 其余按 ref_kind 区分 pinned / tracking。
+//
+// 判据：可用 origin 一定带非空 SubPath（ReadOriginDir 缺省补 "."），
+// 而兜底路径不复制 SubPath（保持空），因此可据此区分 orphan 与有 origin。
+func (d ItemDetail) OriginUpdateClass() UpdateClass {
+	if d.SourceKind == "" || d.SubPath == "" {
+		return ClassOrphan
 	}
-	if remote := gitRemoteURL(skillDir); remote != "" {
-		return SkillOrigin{SourceKind: SourceGit, Source: remote}, true
-	}
-	return SkillOrigin{}, false
+	return classifyOrigin(SkillOrigin{
+		SourceKind: SourceKind(d.SourceKind),
+		Source:     d.SourceURL,
+		Ref:        d.Ref,
+		RefKind:    RefKind(d.RefKind),
+		SubPath:    d.SubPath,
+	})
+}
+
+// SkillGitRemoteURL 返回 skillDir/.git/config 中的 origin 远端地址（无则 ""）。
+// 导出给 Web 层在缺少 .sm-origin.json 时复现同一兜底语义，避免二次读取 origin。
+func SkillGitRemoteURL(skillDir string) string {
+	return gitRemoteURL(skillDir)
 }
 
 // itemDetail 是 itemDetailFromInfo 的兼容封装：当调用方未持有 FileInfo
