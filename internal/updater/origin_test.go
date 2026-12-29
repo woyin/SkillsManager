@@ -75,6 +75,67 @@ func newRegistry(t *testing.T, skills map[string]string) string {
 	return regDir
 }
 
+// TestDirContentEqualMetadataFastPath 覆盖快速判等：忽略 .sm-origin.json 与
+// .git，路径/大小/类型/可执行位/符号链接任一不同立即 false，内容不同才走哈希。
+func TestDirContentEqualMetadataFastPath(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	src := filepath.Join(root, "src")
+	dst := filepath.Join(root, "dst")
+	writeSkillFile(t, src, "same body\n")
+	writeSkillFile(t, dst, "same body\n")
+	if !dirContentEqual(src, dst) {
+		t.Fatal("identical dirs must be equal")
+	}
+	// 忽略 .sm-origin.json 与 .git 子树。
+	if err := os.WriteFile(filepath.Join(dst, registry.OriginFile), []byte("{}"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dst, ".git"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dst, ".git", "HEAD"), []byte("ref"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if !dirContentEqual(src, dst) {
+		t.Fatal("origin/git metadata must be ignored")
+	}
+	// 内容不同但大小相同 → 走哈希判定为 false。
+	writeSkillFile(t, dst, "same BODY\n")
+	if dirContentEqual(src, dst) {
+		t.Fatal("same size differing content must not be equal")
+	}
+	// 大小不同 → 立即 false。
+	writeSkillFile(t, dst, "longer body here\n")
+	if dirContentEqual(src, dst) {
+		t.Fatal("differing size must not be equal")
+	}
+	// 额外文件 → 立即 false。
+	writeSkillFile(t, dst, "same body\n")
+	if err := os.WriteFile(filepath.Join(dst, "extra.txt"), []byte("x"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if dirContentEqual(src, dst) {
+		t.Fatal("extra file must not be equal")
+	}
+	// 可执行位不同 → false；相同 → true。
+	if err := os.Remove(filepath.Join(dst, "extra.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(dst, "SKILL.md"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if dirContentEqual(src, dst) {
+		t.Fatal("differing exec bit must not be equal")
+	}
+	if err := os.Chmod(filepath.Join(dst, "SKILL.md"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if !dirContentEqual(src, dst) {
+		t.Fatal("restored dirs must be equal")
+	}
+}
+
 func TestGroupOriginTargetsKeepsSourceRefIsolation(t *testing.T) {
 	t.Parallel()
 	targets := []OriginTarget{

@@ -88,3 +88,48 @@ func TestMCPServerTransportsErrors(t *testing.T) {
 		t.Error("expected error for corrupt JSON")
 	}
 }
+
+// 根级常见配置文件（config.json）合法时应短路返回，不再遍历子目录。
+func TestFindMCPDefinitionRootShortCircuit(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	rootDef := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(rootDef, []byte(`{"mcpServers":{"root":{}}}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	sub := filepath.Join(dir, "sub")
+	if err := os.MkdirAll(sub, 0755); err != nil {
+		t.Fatal(err)
+	}
+	writeMCPDef(t, sub, "other", `{"mcpServers":{"nested":{}}}`)
+
+	got, err := findMCPDefinition(dir)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != rootDef {
+		t.Errorf("root config.json should short-circuit, got %q want %q", got, rootDef)
+	}
+}
+
+// 根级配置文件非法时应回退 WalkDir，找到嵌套的合法定义。
+func TestFindMCPDefinitionFallsBackToWalk(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{"other":{}}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	sub := filepath.Join(dir, "sub")
+	if err := os.MkdirAll(sub, 0755); err != nil {
+		t.Fatal(err)
+	}
+	want := writeMCPDef(t, sub, "def", `{"mcpServers":{"nested":{}}}`)
+
+	got, err := findMCPDefinition(dir)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != want {
+		t.Errorf("fallback walk should find %q, got %q", want, got)
+	}
+}

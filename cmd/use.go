@@ -325,10 +325,12 @@ func resolveSkillMD(dir string) string {
 }
 
 // dirHasSupportingFiles 报告 dir 内除 SKILL.md（忽略大小写）外是否还有其它文件。
+// 命中第一个支持文件即用 filepath.SkipAll 短路，不再遍历剩余目录树（技能目录
+// 常含数百个资源文件，逐文件走完整个树是纯粹的浪费）。
 func dirHasSupportingFiles(dir string) bool {
-	var found bool
+	found := false
 	_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
-		if err != nil || found {
+		if err != nil {
 			return nil
 		}
 		if d.IsDir() {
@@ -338,7 +340,7 @@ func dirHasSupportingFiles(dir string) bool {
 			return nil
 		}
 		found = true
-		return nil
+		return filepath.SkipAll
 	})
 	return found
 }

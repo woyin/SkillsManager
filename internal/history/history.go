@@ -68,12 +68,13 @@ func List(data, name string) ([]Version, error) {
 	return versions, nil
 }
 
-// Hash records link text only after resolving it within the skill root.
-func Hash(dir string) (string, error) {
+// hashAndSize hashes dir exactly like Hash and, in the same traversal, totals
+// the bytes of regular files and symlink entries (never following links).
+func hashAndSize(dir string) (id string, size int64, err error) {
 	h := sha256.New()
 	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	defer root.Close()
 	err = filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
@@ -100,6 +101,9 @@ func Hash(dir string) (string, error) {
 			if _, err = root.Stat(rel); err != nil {
 				return fmt.Errorf("unresolved skill link %s: %w", rel, err)
 			}
+			if info, ierr := d.Info(); ierr == nil {
+				size += info.Size()
+			}
 			fmt.Fprintf(h, "link %q %q\n", rel, target)
 			return nil
 		}
@@ -124,26 +128,41 @@ func Hash(dir string) (string, error) {
 		if n != info.Size() {
 			return fmt.Errorf("file changed while hashing %s", p)
 		}
+		size += info.Size()
 		return nil
 	})
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	if info, e := os.Stat(filepath.Join(dir, "SKILL.md")); e != nil || !info.Mode().IsRegular() {
-		return "", fmt.Errorf("missing SKILL.md in %s", dir)
+		return "", 0, fmt.Errorf("missing SKILL.md in %s", dir)
 	}
-	return "v2-" + hex.EncodeToString(h.Sum(nil)), nil
+	return "v2-" + hex.EncodeToString(h.Sum(nil)), size, nil
 }
+
+// Hash records link text only after resolving it within the skill root.
+func Hash(dir string) (string, error) {
+	id, _, err := hashAndSize(dir)
+	return id, err
+}
+
 func Save(data, name, src string) (string, error) {
 	dir, err := root(data, name)
 	if err != nil {
 		return "", err
 	}
-	id, err := Hash(src)
+	if err = os.MkdirAll(dir, 0700); err != nil {
+		return "", err
+	}
+	stage, err := os.MkdirTemp(dir, ".snapshot-*")
 	if err != nil {
 		return "", err
 	}
-	if err = os.MkdirAll(dir, 0700); err != nil {
+	defer os.RemoveAll(stage)
+	// 单次遍历取内容哈希并流式拷贝：哈希的是写入新快照的同一份字节，
+	// 无需拷贝后再重读整棵树校验一次；写入/大小错误会中止并丢弃暂存目录。
+	id, err := stageSnapshot(stage, src)
+	if err != nil {
 		return "", err
 	}
 	dest := filepath.Join(dir, id)
@@ -157,17 +176,6 @@ func Save(data, name, src string) (string, error) {
 		}
 		return id, err
 	}
-	stage, err := os.MkdirTemp(dir, ".snapshot-*")
-	if err != nil {
-		return "", err
-	}
-	defer os.RemoveAll(stage)
-	if err = os.CopyFS(stage, os.DirFS(src)); err != nil {
-		return "", err
-	}
-	if err = Verify(stage, id); err != nil {
-		return "", err
-	}
 	if err = os.Rename(stage, dest); err != nil {
 		return "", err
 	}
@@ -175,6 +183,83 @@ func Save(data, name, src string) (string, error) {
 		return id, fmt.Errorf("stamping snapshot timestamp: %w", err)
 	}
 	return id, nil
+}
+
+// stageSnapshot copies src into stage in a single traversal, computing the same
+// v2 content hash as Hash while writing each file: the bytes that land in the
+// snapshot are exactly the bytes hashed, without a post-copy re-read pass.
+func stageSnapshot(stage, src string) (string, error) {
+	h := sha256.New()
+	root, err := os.OpenRoot(src)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	err = filepath.WalkDir(src, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, p)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		dst := filepath.Join(stage, rel)
+		if d.IsDir() {
+			fmt.Fprintf(h, "dir %q\n", rel)
+			if d.Name() == ".git" {
+				return fmt.Errorf("Git checkouts require Git history: %s", p)
+			}
+			return os.MkdirAll(dst, 0700)
+		}
+		if d.Type()&os.ModeSymlink != 0 && rel != "." {
+			target, err := root.Readlink(rel)
+			if err != nil {
+				return err
+			}
+			if _, err = root.Stat(rel); err != nil {
+				return fmt.Errorf("unresolved skill link %s: %w", rel, err)
+			}
+			fmt.Fprintf(h, "link %q %q\n", rel, target)
+			return os.Symlink(target, dst)
+		}
+		if !d.Type().IsRegular() {
+			return fmt.Errorf("unsupported history entry: %s", p)
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		f, err := os.Open(p)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		fmt.Fprintf(h, "file %q %o %d\n", rel, info.Mode().Perm()&0111, info.Size())
+		out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
+		if err != nil {
+			return err
+		}
+		n, err := io.Copy(io.MultiWriter(h, out), f)
+		if cerr := out.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			return err
+		}
+		if n != info.Size() {
+			return fmt.Errorf("file changed while hashing %s", p)
+		}
+		// 保留可执行位；Hash 只比较权限的 &0111，其余位由本地 umask 风格决定。
+		return os.Chmod(dst, info.Mode().Perm())
+	})
+	if err != nil {
+		return "", err
+	}
+	if info, e := os.Stat(filepath.Join(src, "SKILL.md")); e != nil || !info.Mode().IsRegular() {
+		return "", fmt.Errorf("missing SKILL.md in %s", src)
+	}
+	return "v2-" + hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // snapshotChtimes 是 stampSaved 写时间的实现点：测试用它模拟低精度文件系统
@@ -227,23 +312,32 @@ func stampSaved(dir, id string) error {
 	}
 	return nil
 }
-func Verify(dir, id string) error {
-	actual, err := Hash(dir)
+
+// verifyAndSize checks that dir matches id and returns the snapshot byte size,
+// computing hash and size in the same traversal.
+func verifyAndSize(dir, id string) (int64, error) {
+	actual, size, err := hashAndSize(dir)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	// Existing unprefixed snapshots predate directory and permission tracking.
 	if !strings.HasPrefix(id, "v2-") {
 		actual, err = lockfile.ComputeHash(dir)
 		if err != nil {
-			return err
+			return 0, err
 		}
 	}
 	if id != actual {
-		return fmt.Errorf("snapshot content differs from %s", id)
+		return 0, fmt.Errorf("snapshot content differs from %s", id)
 	}
-	return nil
+	return size, nil
 }
+
+func Verify(dir, id string) error {
+	_, err := verifyAndSize(dir, id)
+	return err
+}
+
 func Resolve(data, name, id string) (string, error) {
 	dir, err := root(data, name)
 	if err != nil {

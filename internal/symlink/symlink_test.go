@@ -2,8 +2,10 @@
 package symlink
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -181,6 +183,136 @@ func TestFindSymlinksPointingToCanonicalizesEquivalentPaths(t *testing.T) {
 	if len(links) != 1 || links[0] != link {
 		t.Fatalf("Expected canonicalized symlink match, got %v", links)
 	}
+}
+
+// TestBuildIndexMatchesFindPointingTo verifies the batch index returns the
+// same link sets as per-directory FindPointingTo, including dangling targets,
+// relative link targets, and duplicate directories.
+func TestBuildIndexMatchesFindPointingTo(t *testing.T) {
+	root := t.TempDir()
+	targetA := filepath.Join(root, "registry", "a")
+	targetB := filepath.Join(root, "registry", "b")
+	danglingTarget := filepath.Join(root, "registry", "gone")
+	for _, d := range []string{targetA, targetB, danglingTarget} {
+		if err := os.MkdirAll(d, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir1 := filepath.Join(root, "d1")
+	dir2 := filepath.Join(root, "d2")
+	if err := os.MkdirAll(dir1, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dir2, 0755); err != nil {
+		t.Fatal(err)
+	}
+	link1 := filepath.Join(dir1, "a-link")
+	link2 := filepath.Join(dir2, "a-link")
+	link3 := filepath.Join(dir2, "b-link")
+	link4 := filepath.Join(dir1, "dangling-link")
+	if err := Create(targetA, link1); err != nil {
+		t.Fatal(err)
+	}
+	if err := Create(targetA, link2); err != nil {
+		t.Fatal(err)
+	}
+	if err := Create(targetB, link3); err != nil {
+		t.Fatal(err)
+	}
+	if err := Create(danglingTarget, link4); err != nil {
+		t.Fatal(err)
+	}
+	// Relative target link in dir1 pointing at targetA.
+	rel, err := filepath.Rel(dir1, targetA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(rel, filepath.Join(dir1, "rel-link")); err != nil {
+		t.Fatal(err)
+	}
+	// Make dangling-link actually dangling.
+	if err := os.RemoveAll(danglingTarget); err != nil {
+		t.Fatal(err)
+	}
+
+	// Duplicate dir1 must not duplicate results.
+	idx := BuildIndex([]string{dir1, dir2, dir1, ""})
+	for _, target := range []string{targetA, targetB, danglingTarget} {
+		got, err := idx.FindPointingTo(target)
+		if err != nil {
+			t.Fatalf("Index.FindPointingTo(%s): %v", target, err)
+		}
+		var want []string
+		for _, dir := range []string{dir1, dir2} {
+			links, err := FindPointingTo(dir, target)
+			if err != nil {
+				t.Fatalf("FindPointingTo(%s, %s): %v", dir, target, err)
+			}
+			want = append(want, links...)
+		}
+		sort.Strings(got)
+		sort.Strings(want)
+		if strings.Join(got, "\n") != strings.Join(want, "\n") {
+			t.Errorf("target %s: index=%v, FindPointingTo=%v", target, got, want)
+		}
+	}
+}
+
+// BenchmarkBuildIndexAndLookup measures one scan of 4 dirs + 50 lookups.
+func BenchmarkBuildIndexAndLookup(b *testing.B) {
+	dirs, targets := buildIndexBenchFixture(b)
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		idx := BuildIndex(dirs)
+		for _, target := range targets {
+			if _, err := idx.FindPointingTo(target); err != nil {
+				b.Fatal(err)
+			}
+		}
+	}
+}
+
+// BenchmarkFindPointingToRepeated measures the old per-target scan pattern
+// (WalkDir over every dir for every target) for comparison.
+func BenchmarkFindPointingToRepeated(b *testing.B) {
+	dirs, targets := buildIndexBenchFixture(b)
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		for _, target := range targets {
+			for _, dir := range dirs {
+				if _, err := FindPointingTo(dir, target); err != nil {
+					b.Fatal(err)
+				}
+			}
+		}
+	}
+}
+
+func buildIndexBenchFixture(b *testing.B) (dirs, targets []string) {
+	b.Helper()
+	root := b.TempDir()
+	const numDirs = 4
+	const numTargets = 50
+	dirs = make([]string, numDirs)
+	for d := 0; d < numDirs; d++ {
+		dirs[d] = filepath.Join(root, fmt.Sprintf("dir-%d", d))
+		if err := os.MkdirAll(dirs[d], 0755); err != nil {
+			b.Fatal(err)
+		}
+	}
+	for i := 0; i < numTargets; i++ {
+		target := filepath.Join(root, "registry", fmt.Sprintf("skill-%02d", i))
+		if err := os.MkdirAll(target, 0755); err != nil {
+			b.Fatal(err)
+		}
+		targets = append(targets, target)
+		for d, dir := range dirs {
+			if err := os.Symlink(target, filepath.Join(dir, fmt.Sprintf("skill-%02d-link-%d", i, d))); err != nil {
+				b.Fatal(err)
+			}
+		}
+	}
+	return dirs, targets
 }
 
 func TestPointInside(t *testing.T) {

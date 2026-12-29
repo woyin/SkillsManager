@@ -20,13 +20,38 @@ document.addEventListener('DOMContentLoaded', () => {
     loadView('overview');
 });
 
-async function fetchJSON(url) {
-    const res = await fetch(url);
-    const body = await res.json().catch(() => ({}));
-    if (!res.ok) {
-        throw new Error(body.error || `HTTP ${res.status}`);
+const FETCH_CACHE_TTL_MS = 3000;
+const fetchCache = new Map();
+const fetchInFlight = new Map();
+
+function fetchJSON(url) {
+    const cached = fetchCache.get(url);
+    if (cached && Date.now() - cached.at < FETCH_CACHE_TTL_MS) {
+        return Promise.resolve(cached.data);
     }
-    return body;
+    const pending = fetchInFlight.get(url);
+    if (pending) return pending;
+
+    const request = (async () => {
+        const res = await fetch(url);
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) {
+            throw new Error(body.error || `HTTP ${res.status}`);
+        }
+        return body;
+    })().then(
+        data => {
+            fetchCache.set(url, { at: Date.now(), data });
+            fetchInFlight.delete(url);
+            return data;
+        },
+        err => {
+            fetchInFlight.delete(url);
+            throw err;
+        }
+    );
+    fetchInFlight.set(url, request);
+    return request;
 }
 
 function escapeHTML(value) {
@@ -60,7 +85,7 @@ async function loadOverview() {
         fetchJSON('/api/registry'),
         fetchJSON('/api/profiles'),
         fetchJSON('/api/projects'),
-        fetchJSON('/api/history'),
+        fetchJSON('/api/history?limit=10'),
         fetchJSON('/api/check'),
     ]);
 
@@ -81,7 +106,7 @@ async function loadOverview() {
         </div>
         ${renderIssueList(check.issues || [])}
         <h3>Recent Installs</h3>
-        ${renderHistoryTable((history || []).slice(0, 10))}
+        ${renderHistoryTable(history || [])}
     `;
 }
 
@@ -402,8 +427,16 @@ async function loadHistory() {
     const render = () => {
         document.getElementById('history-table').innerHTML = renderHistoryTable(applyHistoryControls(history || []));
     };
-    document.querySelectorAll('[data-history-control]').forEach(control => {
-        control.addEventListener('input', render);
+    // 文本过滤框只用 input（100ms 防抖）避免每键重渲染；排序 select 只用
+    // change，避免同一控件同时绑定 input+change 造成重复渲染。
+    let filterTimer = null;
+    document.querySelectorAll('input[data-history-control]').forEach(control => {
+        control.addEventListener('input', () => {
+            clearTimeout(filterTimer);
+            filterTimer = setTimeout(render, 100);
+        });
+    });
+    document.querySelectorAll('select[data-history-control]').forEach(control => {
         control.addEventListener('change', render);
     });
     render();
@@ -439,11 +472,17 @@ function applyHistoryControls(items) {
         ].join(' ').toLowerCase().includes(filter));
     }
 
-    return [...filtered].sort((a, b) => {
-        if (sortMode === 'oldest') return new Date(a.installed_at) - new Date(b.installed_at);
-        if (sortMode === 'project') return (a.project_path || '').localeCompare(b.project_path || '');
-        return new Date(b.installed_at) - new Date(a.installed_at);
-    });
+    if (sortMode === 'project') {
+        return [...filtered].sort((a, b) => (a.project_path || '').localeCompare(b.project_path || ''));
+    }
+
+    // 预解析 timestamp，避免排序比较器内 O(R log R) 次 new Date()。
+    const keyed = filtered.map(item => ({
+        item,
+        time: Date.parse(item.installed_at) || 0,
+    }));
+    keyed.sort((a, b) => (sortMode === 'oldest' ? a.time - b.time : b.time - a.time));
+    return keyed.map(entry => entry.item);
 }
 
 function renderIssueList(issues) {

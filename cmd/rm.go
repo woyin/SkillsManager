@@ -11,6 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/woyin/skills-manager/internal/lifecycle"
+	"github.com/woyin/skills-manager/internal/lockfile"
 	"github.com/woyin/skills-manager/internal/registry"
 	"github.com/woyin/skills-manager/internal/symlink"
 	"github.com/woyin/skills-manager/internal/tool"
@@ -104,30 +105,54 @@ func removeAll() error {
 		}
 	}
 
+	// 批量场景只扫一次：预先收集所有待清理目录并建 canonical target -> links
+	// 索引，避免每个技能重复 WalkDir + EvalSymlinks（O(S²)）。
+	dirs := rmAllScanDirs()
+	index := symlink.BuildIndex(dirs)
+
 	removed := 0
+	var lockNames []string
 	for category, names := range skills {
 		for _, name := range names {
 			skillPath, _ := reg.GetSkillPath(name, category, "")
 			if skillPath != "" {
-				for _, t := range tool.AllTools() {
-					for _, dir := range rmScanDirs(t) {
-						links, _ := symlink.FindPointingTo(dir, skillPath)
-						for _, link := range links {
-							os.Remove(link)
-						}
-						// also remove same-name entries (copy installs)
-						os.RemoveAll(filepath.Join(dir, name))
+				if links, err := index.FindPointingTo(skillPath); err == nil {
+					for _, link := range links {
+						os.Remove(link)
 					}
 				}
+				// also remove same-name entries (copy installs)
+				for _, dir := range dirs {
+					os.RemoveAll(filepath.Join(dir, name))
+				}
 			}
+			// 单条删除失败不影响其余条目清理。
 			reg.RemoveSkill(name, category, "")
-			removeFromProjectLock(name)
+			lockNames = append(lockNames, name)
 			removed++
 		}
 	}
+	// 循环外一次写回 skills-lock.json（O(S) 而非 O(S²) 读写）。
+	removeFromProjectLockMany(lockNames)
 
 	fmt.Printf("✓ Removed %d skill(s)\n", removed)
 	return nil
+}
+
+// rmAllScanDirs 收集所有工具的扫描目录（去重），供批量清理复用。
+func rmAllScanDirs() []string {
+	var dirs []string
+	seen := make(map[string]bool)
+	for _, t := range tool.AllTools() {
+		for _, dir := range rmScanDirs(t) {
+			if dir == "" || seen[dir] {
+				continue
+			}
+			seen[dir] = true
+			dirs = append(dirs, dir)
+		}
+	}
+	return dirs
 }
 
 func removeFromAgents(args []string) error {
@@ -537,6 +562,25 @@ func removeFromProjectLock(name string) {
 	}
 	if err := lifecycle.RemoveLockEntry(dir, name); err != nil {
 		fmt.Fprintf(os.Stderr, "warning: removing %q from skills-lock.json: %v\n", name, err)
+	}
+}
+
+// removeFromProjectLockMany 批量删除 skills-lock.json 条目：一次 Load、
+// 一次写回；锁文件不存在时不做任何事。错误只告警，不中断清理。
+func removeFromProjectLockMany(names []string) {
+	if len(names) == 0 {
+		return
+	}
+	dir := rmProjectDir()
+	if dir == "" {
+		return
+	}
+	lm := lockfile.NewManager(dir)
+	if !lm.Exists() {
+		return
+	}
+	if err := lm.RemoveMany(names); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: removing %d skill(s) from skills-lock.json: %v\n", len(names), err)
 	}
 }
 

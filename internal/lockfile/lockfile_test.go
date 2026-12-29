@@ -1,6 +1,7 @@
 package lockfile
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -200,6 +201,142 @@ func TestComputeHashSkipsGitDir(t *testing.T) {
 
 	if hash1 != hash2 {
 		t.Error("hash changed when .git content was added (should be skipped)")
+	}
+}
+
+// TestManagerRemoveMany verifies RemoveMany deletes several entries in one
+// load/write pass while leaving unrelated entries intact.
+func TestManagerRemoveMany(t *testing.T) {
+	dir := t.TempDir()
+	lm := NewManager(dir)
+
+	seed := &LocalLock{Version: currentVersion, Skills: map[string]*SkillEntry{
+		"a":    {Source: "o/r", SourceType: "github", ComputedHash: "h1"},
+		"b":    {Source: "o/r", SourceType: "github", ComputedHash: "h2"},
+		"c":    {Source: "o/r", SourceType: "github", ComputedHash: "h3"},
+		"keep": {Source: "o/r", SourceType: "github", ComputedHash: "h4"},
+	}}
+	if err := lm.Save(seed); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := lm.RemoveMany([]string{"a", "b", "c"}); err != nil {
+		t.Fatalf("RemoveMany: %v", err)
+	}
+	got, err := lm.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"a", "b", "c"} {
+		if _, ok := got.Skills[name]; ok {
+			t.Errorf("%s should have been removed", name)
+		}
+	}
+	if _, ok := got.Skills["keep"]; !ok {
+		t.Error("keep should remain")
+	}
+	if got.Version != currentVersion {
+		t.Errorf("version = %d, want %d", got.Version, currentVersion)
+	}
+}
+
+// TestManagerRemoveManyNoChangeDoesNotWrite verifies that when none of the
+// requested names exist, RemoveMany leaves the filesystem untouched (and does
+// not create a lockfile that did not exist).
+func TestManagerRemoveManyNoChangeDoesNotWrite(t *testing.T) {
+	dir := t.TempDir()
+	lm := NewManager(dir)
+
+	if err := lm.RemoveMany([]string{"missing", "also-missing"}); err != nil {
+		t.Fatalf("RemoveMany on missing file: %v", err)
+	}
+	if lm.Exists() {
+		t.Error("RemoveMany must not create skills-lock.json when nothing changed")
+	}
+
+	if err := lm.Upsert("present", &SkillEntry{Source: "o/r"}); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(lm.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lm.RemoveMany([]string{"not-there"}); err != nil {
+		t.Fatalf("RemoveMany no-op: %v", err)
+	}
+	after, err := os.ReadFile(lm.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(before) != string(after) {
+		t.Errorf("lockfile changed on no-op RemoveMany:\nbefore=%s\nafter=%s", before, after)
+	}
+}
+
+// TestManagerRemoveManyEmptyList verifies an empty name list is a no-op.
+func TestManagerRemoveManyEmptyList(t *testing.T) {
+	dir := t.TempDir()
+	lm := NewManager(dir)
+	if err := lm.RemoveMany(nil); err != nil {
+		t.Fatalf("RemoveMany(nil): %v", err)
+	}
+	if lm.Exists() {
+		t.Error("RemoveMany(nil) must not create a lockfile")
+	}
+}
+
+// BenchmarkRemoveMany measures one batched removal of 50 of 100 entries.
+func BenchmarkRemoveMany(b *testing.B) {
+	dir := b.TempDir()
+	lm := NewManager(dir)
+	seed := &LocalLock{Version: currentVersion, Skills: make(map[string]*SkillEntry, 100)}
+	names := make([]string, 0, 50)
+	for i := 0; i < 100; i++ {
+		name := fmt.Sprintf("skill-%03d", i)
+		seed.Skills[name] = &SkillEntry{Source: "o/r", SourceType: "github", ComputedHash: "h"}
+		if i < 50 {
+			names = append(names, name)
+		}
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		b.StopTimer()
+		if err := lm.Save(seed); err != nil {
+			b.Fatal(err)
+		}
+		b.StartTimer()
+		if err := lm.RemoveMany(names); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+// BenchmarkRemoveOneByOne measures the previous per-skill removal pattern
+// (one Load+Save per name) for comparison with BenchmarkRemoveMany.
+func BenchmarkRemoveOneByOne(b *testing.B) {
+	dir := b.TempDir()
+	lm := NewManager(dir)
+	seed := &LocalLock{Version: currentVersion, Skills: make(map[string]*SkillEntry, 100)}
+	names := make([]string, 0, 50)
+	for i := 0; i < 100; i++ {
+		name := fmt.Sprintf("skill-%03d", i)
+		seed.Skills[name] = &SkillEntry{Source: "o/r", SourceType: "github", ComputedHash: "h"}
+		if i < 50 {
+			names = append(names, name)
+		}
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		b.StopTimer()
+		if err := lm.Save(seed); err != nil {
+			b.Fatal(err)
+		}
+		b.StartTimer()
+		for _, name := range names {
+			if err := lm.Remove(name); err != nil {
+				b.Fatal(err)
+			}
+		}
 	}
 }
 

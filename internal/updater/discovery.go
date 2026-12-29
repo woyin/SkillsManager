@@ -80,6 +80,11 @@ type discoverer struct {
 	seenRepo    map[string]bool
 	seenOrigin  map[string]bool // skillDir / orphan key
 	matched     map[string]bool
+
+	reg             *registry.Registry               // 共享实例，避免每个条目 registry.New
+	skillIndex      map[string][]registry.SkillMatch // name -> 命中（nil 表示构建失败，回退原解析）
+	skillIndexBuilt bool
+	rootResolved    map[string]string // 根目录 → EvalSymlinks 结果缓存
 }
 
 // DiscoverInstalledTargets 扫描已安装技能，收集 git 仓库、origin-backed
@@ -92,6 +97,10 @@ func DiscoverInstalledTargets(opts DiscoverOptions) (DiscoveredTargets, []Diagno
 		seenOrigin: map[string]bool{},
 		matched:    map[string]bool{},
 	}
+	// 索引与根目录解析只在发现入口做一次，后续每个已装条目 O(1) 查询。
+	d.skillMatchesIndex()
+	d.resolvedRoot(opts.RegistryDir)
+	d.resolvedRoot(filepath.Join(opts.DataDir, "sources"))
 	for _, t := range tool.AllTools() {
 		if opts.IncludeProject && opts.ProjectDir != "" {
 			if dir := tool.GetProjectSkillDir(t, opts.ProjectDir); dir != "" {
@@ -152,7 +161,7 @@ type SkippedTarget struct {
 // independently so resolution failures do not prevent other skills from updating.
 func DiscoverRegistryTargets(opts Options, names []string) (DiscoveredTargets, error) {
 	d := &discoverer{opts: DiscoverOptions{Options: opts}, seenRepo: map[string]bool{}, seenOrigin: map[string]bool{}}
-	reg := registry.New(opts.RegistryDir)
+	reg := d.registry()
 	if len(names) == 0 {
 		originals, err := reg.ListAllOriginals()
 		if err != nil {
@@ -173,18 +182,71 @@ func DiscoverRegistryTargets(opts Options, names []string) (DiscoveredTargets, e
 			d.targets.Failures = append(d.targets.Failures, fmt.Errorf("invalid skill name %q", name))
 			continue
 		}
-		resolved, err := reg.ResolveUniqueSkill(name)
+		resolvedPath, err := d.resolveUniqueSkill(name)
 		if err != nil {
 			d.targets.Failures = append(d.targets.Failures, err)
 			continue
 		}
-		d.classifyContent(name, resolved.Path, reg, opts.RegistryDir)
+		d.classifyContent(name, resolvedPath, reg, opts.RegistryDir)
 	}
 	return d.targets, nil
 }
 
+// registry 返回本次发现共享的 Registry 实例。
+func (d *discoverer) registry() *registry.Registry {
+	if d.reg == nil {
+		d.reg = registry.New(d.opts.RegistryDir)
+	}
+	return d.reg
+}
+
+// skillMatchesIndex 惰性构建一次 name -> []SkillMatch 索引。
+// 返回 (索引, 是否可用)；ListSkills 失败时索引不可用，调用方回退原解析。
+func (d *discoverer) skillMatchesIndex() (map[string][]registry.SkillMatch, bool) {
+	if !d.skillIndexBuilt {
+		d.skillIndexBuilt = true
+		if byCat, err := d.registry().ListSkills(); err == nil {
+			idx := make(map[string][]registry.SkillMatch)
+			skillsDir := filepath.Join(d.opts.RegistryDir, "skills")
+			for cat, names := range byCat {
+				for _, n := range names {
+					idx[n] = append(idx[n], registry.SkillMatch{
+						Path:     filepath.Join(skillsDir, cat, n),
+						Category: cat,
+					})
+				}
+			}
+			d.skillIndex = idx
+		}
+	}
+	return d.skillIndex, d.skillIndex != nil
+}
+
+// resolveUniqueSkill 用内存索引复刻 registry.ResolveUniqueSkill：
+// 唯一命中返回原件路径；未命中返回 *registry.NameNotFoundError；
+// 冲突罕见，直接委托 registry 构造与旧行为一致的 *NameConflictError。
+func (d *discoverer) resolveUniqueSkill(name string) (string, error) {
+	idx, ok := d.skillMatchesIndex()
+	if !ok {
+		res, err := d.registry().ResolveUniqueSkill(name)
+		if err != nil {
+			return "", err
+		}
+		return res.Path, nil
+	}
+	switch matches := idx[name]; len(matches) {
+	case 0:
+		return "", &registry.NameNotFoundError{Name: name}
+	case 1:
+		return matches[0].Path, nil
+	default:
+		_, err := d.registry().ResolveUniqueSkill(name)
+		return "", err
+	}
+}
+
 func (d *discoverer) classifyDirEntry(name, link string, project bool) {
-	reg := registry.New(d.opts.RegistryDir)
+	reg := d.registry()
 	cacheRoot := filepath.Join(d.opts.DataDir, "sources")
 	if symlink.IsSymlink(link) {
 		if !symlink.PointInside(link, d.opts.RegistryDir) && !symlink.PointInside(link, cacheRoot) {
@@ -206,7 +268,7 @@ func (d *discoverer) classifyDirEntry(name, link string, project bool) {
 	if info, err := os.Stat(link); err != nil || !info.IsDir() {
 		return
 	}
-	resolved, err := reg.ResolveUniqueSkill(name)
+	resolvedPath, err := d.resolveUniqueSkill(name)
 	if err != nil {
 		var conflict *registry.NameConflictError
 		if errors.As(err, &conflict) {
@@ -223,7 +285,7 @@ func (d *discoverer) classifyDirEntry(name, link string, project bool) {
 		return
 	}
 	d.matched[strings.ToLower(name)] = true
-	d.classifyContent(name, resolved.Path, reg, d.opts.RegistryDir)
+	d.classifyContent(name, resolvedPath, reg, d.opts.RegistryDir)
 }
 
 // classifyContent uses explicit provenance first and supports older originals
@@ -233,7 +295,7 @@ func (d *discoverer) classifyContent(name, path string, reg *registry.Registry, 
 		return
 	}
 	d.seenOrigin[path] = true
-	if PathInside(path, d.opts.RegistryDir) {
+	if d.pathInside(path, d.opts.RegistryDir) {
 		read := reg.ReadOrigin(path)
 		if read.Valid {
 			switch read.Class {
@@ -253,7 +315,7 @@ func (d *discoverer) classifyContent(name, path string, reg *registry.Registry, 
 			return
 		}
 	}
-	if repo := NearestGitRepo(path, roots...); repo != "" {
+	if repo := d.nearestGitRepo(path, roots...); repo != "" {
 		if !d.seenRepo[repo] {
 			d.seenRepo[repo] = true
 			d.targets.GitRepos = append(d.targets.GitRepos, repo)
@@ -324,30 +386,80 @@ func (d *discoverer) collectLockedTargets() {
 // 用 Rel 结果是否以 ".." 开头来判定，避免简单的 HasPrefix 误判
 // （如 /a/b 与 /a/bbb）。供 update/cache/status 判断“安装是否指向 registry 或缓存”。
 func PathInside(path, root string) bool {
-	absPath, err1 := filepath.Abs(path)
-	absRoot, err2 := filepath.Abs(root)
-	if err1 != nil || err2 != nil {
+	return pathInsideResolved(path, resolveRootPath(root))
+}
+
+// resolveRootPath 返回 root 经 Abs 与 EvalSymlinks 后的路径；
+// Abs 失败返回 ""，EvalSymlinks 失败时回落 Abs 路径（保留旧行为）。
+func resolveRootPath(root string) string {
+	abs, err := filepath.Abs(root)
+	if err != nil {
+		return ""
+	}
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		return resolved
+	}
+	return abs
+}
+
+// pathInsideResolved 判断 path（解析符号链接后）是否位于已解析的 root 内。
+func pathInsideResolved(path, resolvedRoot string) bool {
+	if resolvedRoot == "" {
+		return false
+	}
+	absPath, err := filepath.Abs(path)
+	if err != nil {
 		return false
 	}
 	if resolved, err := filepath.EvalSymlinks(absPath); err == nil {
 		absPath = resolved
 	}
-	if resolved, err := filepath.EvalSymlinks(absRoot); err == nil {
-		absRoot = resolved
-	}
-	rel, err := filepath.Rel(absRoot, absPath)
+	rel, err := filepath.Rel(resolvedRoot, absPath)
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// resolvedRoot 缓存根目录的 EvalSymlinks 结果，避免对相同根目录重复解析。
+func (d *discoverer) resolvedRoot(root string) string {
+	if r, ok := d.rootResolved[root]; ok {
+		return r
+	}
+	r := resolveRootPath(root)
+	if d.rootResolved == nil {
+		d.rootResolved = map[string]string{}
+	}
+	d.rootResolved[root] = r
+	return r
+}
+
+// pathInside 是 PathInside 的缓存版（根目录解析结果复用 discovered 缓存）。
+func (d *discoverer) pathInside(path, root string) bool {
+	return pathInsideResolved(path, d.resolvedRoot(root))
+}
+
+// nearestGitRepo 是 NearestGitRepo 的缓存版。
+func (d *discoverer) nearestGitRepo(path string, roots ...string) string {
+	resolved := make([]string, 0, len(roots))
+	for _, root := range roots {
+		if r := d.resolvedRoot(root); r != "" {
+			resolved = append(resolved, r)
+		}
+	}
+	return nearestGitRepoResolved(path, resolved)
 }
 
 // NearestGitRepo 从 path（解析符号链接后）逐级向上查找最近的含 .git 目录，
 // 但不得越过任一 root（roots 经符号链接规范化后作为上界）。命中返回该仓库
 // 路径，否则返回 ""。用于判定内容根是否落在可 git pull 的仓库里。
 func NearestGitRepo(path string, roots ...string) string {
+	n := make([]string, len(roots))
 	for i, root := range roots {
-		if resolved, err := filepath.EvalSymlinks(root); err == nil {
-			roots[i] = resolved
-		}
+		n[i] = resolveRootPath(root)
 	}
+	return nearestGitRepoResolved(path, n)
+}
+
+// nearestGitRepoResolved 是 roots 已解析后的向上查找实现。
+func nearestGitRepoResolved(path string, roots []string) string {
 	for p := path; p != "" && p != filepath.Dir(p); p = filepath.Dir(p) {
 		inside := false
 		for _, root := range roots {

@@ -109,6 +109,10 @@ func removeInstalledSymlinks(opts uninstallOptions) (int, error) {
 	scanGlobal := !opts.projectOnly
 
 	removed := 0
+	var lockNames []string
+	// 批量清锁文件：收集本次删除的 skill 名，循环外一次写回（避免每删一个
+	// 链接就 Load+Save 一次 skills-lock.json 的 O(S²) 写放大）。
+	defer func() { removeLockfileEntriesMany(opts.projectDir, lockNames) }()
 	for _, t := range targetTools {
 		var dirs []string
 		if scanGlobal && t.GlobalSkillDir != "" {
@@ -124,8 +128,9 @@ func removeInstalledSymlinks(opts uninstallOptions) (int, error) {
 			}
 		}
 		for _, dir := range dirs {
-			n, err := removeSymlinksInDir(dir, opts, scanProject && dir == tool.GetProjectSkillDir(t, opts.projectDir))
+			n, names, err := removeSymlinksInDir(dir, opts, scanProject && dir == tool.GetProjectSkillDir(t, opts.projectDir))
 			removed += n
+			lockNames = append(lockNames, names...)
 			if err != nil {
 				return removed, err
 			}
@@ -155,17 +160,19 @@ func isManagedSymlink(linkPath string) bool {
 		symlink.PointInside(linkPath, filepath.Join(DataDir, "sources"))
 }
 
-// removeSymlinksInDir 移除 dir 下匹配 opts.skills 的受管 symlink，
-// 项目范围内同步清理 lockfile 记录。返回移除数；目录不存在返回 (0, nil)。
-func removeSymlinksInDir(dir string, opts uninstallOptions, cleanLockfile bool) (int, error) {
+// removeSymlinksInDir 移除 dir 下匹配 opts.skills 的受管 symlink。
+// 返回移除数与本目录内命中 cleanLockfile 的 skill 名（由调用方批量写回锁
+// 文件）；目录不存在返回 (0, nil, nil)。
+func removeSymlinksInDir(dir string, opts uninstallOptions, cleanLockfile bool) (int, []string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return 0, nil
+			return 0, nil, nil
 		}
-		return 0, err
+		return 0, nil, err
 	}
 	removed := 0
+	var lockNames []string
 	for _, entry := range entries {
 		if !matchesAny(entry.Name(), opts.skills) {
 			continue
@@ -175,30 +182,34 @@ func removeSymlinksInDir(dir string, opts uninstallOptions, cleanLockfile bool) 
 			continue
 		}
 		if err := os.Remove(linkPath); err != nil {
-			return removed, err
+			return removed, lockNames, err
 		}
 		fmt.Printf("  Removed: %s\n", linkPath)
 		if cleanLockfile {
-			cleanLockfileEntry(opts.projectDir, entry.Name())
+			lockNames = append(lockNames, entry.Name())
 			if opts.recordRemoval != nil {
 				if err := opts.recordRemoval(linkPath); err != nil {
-					return removed + 1, fmt.Errorf("recording removed link: %w", err)
+					return removed + 1, lockNames, fmt.Errorf("recording removed link: %w", err)
 				}
 			}
 		}
 		removed++
 	}
-	return removed, nil
+	return removed, lockNames, nil
 }
 
-// cleanLockfileEntry 从项目 skills-lock.json 中移除技能记录（存在时）。
-func cleanLockfileEntry(projectDir, skillName string) {
+// removeLockfileEntriesMany 从项目 skills-lock.json 批量移除技能记录
+// （一次 Load、一次写回）。锁文件不存在时不做任何事。
+func removeLockfileEntriesMany(projectDir string, skillNames []string) {
+	if projectDir == "" || len(skillNames) == 0 {
+		return
+	}
 	lm := lockfile.NewManager(projectDir)
 	if !lm.Exists() {
 		return
 	}
-	if err := lm.Remove(skillName); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: removing %s from lockfile: %v\n", skillName, err)
+	if err := lm.RemoveMany(skillNames); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: removing %d skill(s) from lockfile: %v\n", len(skillNames), err)
 	}
 }
 

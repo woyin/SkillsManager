@@ -390,6 +390,54 @@ func TestHandleHistoryWithDB(t *testing.T) {
 	}
 }
 
+func TestHandleHistoryLimit(t *testing.T) {
+	dir := t.TempDir()
+	database, err := db.Open(filepath.Join(dir, "data", "sm.db"))
+	if err != nil {
+		t.Fatalf("Open db failed: %v", err)
+	}
+	defer database.Close()
+
+	for _, project := range []string{"/test/p1", "/test/p2", "/test/p3"} {
+		if err := database.RecordInstallation(project, "default", []string{"skill-a"}, []string{}); err != nil {
+			t.Fatalf("RecordInstallation failed: %v", err)
+		}
+	}
+
+	handler := NewHandler(registry.New(filepath.Join(dir, "registry")), database)
+
+	cases := []struct {
+		name  string
+		query string
+		want  int
+	}{
+		{"limit=2", "?limit=2", 2},
+		{"limit larger than total", "?limit=99", 3},
+		{"no param keeps all", "", 3},
+		{"limit=0 ignored", "?limit=0", 3},
+		{"limit negative ignored", "?limit=-1", 3},
+		{"limit non-numeric ignored", "?limit=abc", 3},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/api/history"+tc.query, nil)
+			rec := httptest.NewRecorder()
+			handler.handleHistory(rec, req)
+
+			if rec.Code != http.StatusOK {
+				t.Fatalf("Expected 200, got %d", rec.Code)
+			}
+			var installs []db.Installation
+			if err := json.NewDecoder(rec.Body).Decode(&installs); err != nil {
+				t.Fatalf("Decode failed: %v", err)
+			}
+			if len(installs) != tc.want {
+				t.Fatalf("Expected %d installations for %q, got %d", tc.want, tc.query, len(installs))
+			}
+		})
+	}
+}
+
 func TestHandleTools(t *testing.T) {
 	dir := t.TempDir()
 	handler := NewHandler(registry.New(filepath.Join(dir, "registry")), nil)

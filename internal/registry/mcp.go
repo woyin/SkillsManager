@@ -74,12 +74,16 @@ func (r *Registry) AddMCP(source string) error {
 	return os.WriteFile(dest, data, 0644)
 }
 
+// rootMCPCandidates 是根级 MCP 定义文件的常见文件名（按优先级）。
+// 命中即短路，避免全树 WalkDir。
+var rootMCPCandidates = []string{".mcp.json", "mcp.json", "config.json"}
+
 // findMCPDefinition 在 dir 中查找 MCP 定义 JSON。
 // 查找顺序：
-//  1. .mcp.json / mcp.json（约定优先）；
-//  2. 任意第一个通过校验的 *.json 文件。
+//  1. 根级常见文件名 .mcp.json / mcp.json / config.json（命中即返回，不遍历）；
+//  2. 任意第一个通过校验的 *.json 文件（回退 WalkDir）。
 func findMCPDefinition(dir string) (string, error) {
-	for _, name := range []string{".mcp.json", "mcp.json"} {
+	for _, name := range rootMCPCandidates {
 		path := filepath.Join(dir, name)
 		if data, err := os.ReadFile(path); err == nil && validateMCPDefinition(data) == nil {
 			return path, nil

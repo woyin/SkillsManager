@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -292,6 +293,62 @@ func TestDiscoverInstalledTargetsReportsUnreadableDir(t *testing.T) {
 	}
 	if !targets.Empty() {
 		t.Fatalf("targets = %+v, want empty", targets)
+	}
+}
+
+// TestDiscoverInstalledTargetsRegistryIndexSemantics 覆盖索引化解析与原
+// registry.ResolveUniqueSkill 相同的三态：唯一命中、未命中（孤儿/无 provenance
+// 跳过）与跨 category 冲突（Failures + NameConflictError）。
+func TestDiscoverInstalledTargetsRegistryIndexSemantics(t *testing.T) {
+	t.Parallel()
+	root := discTempRoot(t)
+	registryDir := filepath.Join(root, "registry")
+	projectDir := filepath.Join(root, "project")
+
+	unique := filepath.Join(registryDir, "skills", "global", "unique-skill")
+	discWriteSkill(t, unique, "unique-skill")
+	discWriteOrigin(t, unique, OriginMetadata{Source: "https://example.com/unique", RelPath: "unique-skill"})
+	// 同名跨 category：触发冲突。
+	discWriteSkill(t, filepath.Join(registryDir, "skills", "global", "dup-skill"), "dup-skill")
+	discWriteSkill(t, filepath.Join(registryDir, "skills", "local", "dup-skill"), "dup-skill")
+	dirs := discProjectDirs(t, projectDir)
+	for _, dir := range dirs {
+		if err := os.MkdirAll(filepath.Join(dir, "unique-skill"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(dir, "dup-skill"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(dir, "missing-skill"), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 让 missing-skill 的 copy 目录带 provenance。
+	for _, dir := range dirs {
+		discWriteOrigin(t, filepath.Join(dir, "missing-skill"), OriginMetadata{Source: "https://example.com/missing", RelPath: "missing-skill"})
+	}
+
+	targets, diags := DiscoverInstalledTargets(DiscoverOptions{
+		Options:        Options{RegistryDir: registryDir, DataDir: filepath.Join(root, "data")},
+		ProjectDir:     projectDir,
+		IncludeProject: true,
+	})
+	if len(diags) != 0 {
+		t.Fatalf("unexpected diagnostics: %+v", diags)
+	}
+	if len(targets.Origins) != 1 || targets.Origins[0].Name != "unique-skill" {
+		t.Fatalf("Origins = %#v, want [unique-skill]", targets.Origins)
+	}
+	if len(targets.Orphans) != 1 || targets.Orphans[0] != "missing-skill" {
+		t.Fatalf("Orphans = %#v, want [missing-skill] (registry original missing, copy carries provenance)", targets.Orphans)
+	}
+	if len(targets.Failures) == 0 {
+		t.Fatal("conflicting registry name must produce failures")
+	}
+	for _, f := range targets.Failures {
+		if !strings.Contains(f.Error(), "dup-skill") {
+			t.Fatalf("failure = %v, want dup-skill conflict", f)
+		}
 	}
 }
 

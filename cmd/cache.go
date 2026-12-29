@@ -20,9 +20,11 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
+	"github.com/woyin/skills-manager/internal/concurrency"
 	"github.com/woyin/skills-manager/internal/symlink"
 	"github.com/woyin/skills-manager/internal/tool"
 )
@@ -66,9 +68,16 @@ var cacheCmd = &cobra.Command{
 	},
 }
 
+// cacheCollectWorkers 是缓存目录采集（体积/git 元数据）的 worker 上限。
+const cacheCollectWorkers = 8
+
 // sourceCaches 枚举 data/sources/ 下所有缓存目录，组装为列表项。
 // 引用计数委托 sourceCacheRefs 计算；来源/ref 取自 sources-meta 元数据，
 // 缺失时回退到 git remote。按 Source 排序输出。
+//
+// 每个缓存目录的体积统计与 git 元数据采集彼此独立，因此交给有界 worker
+// 池并发生成（索引即目标槽位，结果顺序与目录枚举顺序一致）；首个错误在
+// 全部 worker 收敛后返回，保持"任何一次采集失败即整条命令失败"的语义。
 func sourceCaches() ([]sourceCache, error) {
 	root := filepath.Join(DataDir, "sources")
 	entries, err := os.ReadDir(root)
@@ -79,7 +88,8 @@ func sourceCaches() ([]sourceCache, error) {
 		return nil, err
 	}
 	refs := sourceCacheRefs(root)
-	items := make([]sourceCache, 0, len(entries))
+
+	paths := make([]string, 0, len(entries))
 	for _, entry := range entries {
 		if !entry.IsDir() {
 			continue
@@ -94,23 +104,125 @@ func sourceCaches() ([]sourceCache, error) {
 		if _, err := os.Stat(filepath.Join(path, ".git")); err != nil {
 			continue
 		}
+		paths = append(paths, path)
+	}
+
+	items := make([]sourceCache, len(paths))
+	var (
+		mu       sync.Mutex
+		firstErr error
+	)
+	concurrency.RunIndexed(len(paths), cacheCollectWorkers, func(i int) {
+		path := paths[i]
 		size, err := dirSize(path)
 		if err != nil {
-			return nil, err
+			mu.Lock()
+			if firstErr == nil {
+				firstErr = err
+			}
+			mu.Unlock()
+			return
 		}
-		pinned, _ := gitDetached(path)
-		meta := readSourceCacheMetadata(filepath.Join(DataDir, "sources-meta", entry.Name()+".json"))
+		meta := readSourceCacheMetadata(filepath.Join(DataDir, "sources-meta", filepath.Base(path)+".json"))
 		source := meta.Source
 		if source == "" {
 			source = gitRemote(path)
 		}
-		items = append(items, sourceCache{
-			Path: path, Source: source, Ref: meta.Ref, Commit: shortHash(gitHeadHash(path)),
+		pinned, commit := cacheRepoGitState(path, meta.Commit)
+		items[i] = sourceCache{
+			Path: path, Source: source, Ref: meta.Ref, Commit: shortHash(commit),
 			Pinned: pinned, Refs: refs[canonicalPath(path)], Size: size,
-		})
+		}
+	})
+	if firstErr != nil {
+		return nil, firstErr
 	}
-	sort.Slice(items, func(i, j int) bool { return items[i].Source < items[j].Source })
+	sort.SliceStable(items, func(i, j int) bool { return items[i].Source < items[j].Source })
 	return items, nil
+}
+
+// cacheRepoGitState 返回缓存仓库的 (是否 detached HEAD, 完整 HEAD commit)。
+//
+// 优先直接解析 <repo>/.git/HEAD 与 refs，常见情况下不派生任何 git 子进程；
+// 解析不可靠（worktree 指针文件、ref 无法解析等）时回退到现在语义：HEAD 用
+// git rev-parse，并复用 sources-meta 里已有的非空 commit 记录（update 刷新
+// 跟踪缓存的 pull 后会回写该字段，因此它等同于当前 HEAD），仅在元数据也
+// 缺失时才调用 git rev-parse。
+func cacheRepoGitState(path, metaCommit string) (pinned bool, commit string) {
+	if head, detached, ok := gitHeadDirect(path); ok {
+		return detached, head
+	}
+	pinned, _ = gitDetached(path)
+	commit = metaCommit
+	if commit == "" {
+		commit = gitHeadHash(path)
+	}
+	return pinned, commit
+}
+
+// gitHeadDirect 直接读取 <repo>/.git/HEAD 解析 commit hash 与 detached 状态。
+// ok 为 false 表示无法在无 git 子进程的情况下给出可信结果，调用方需回退。
+func gitHeadDirect(repo string) (head string, detached, ok bool) {
+	gitDir := filepath.Join(repo, ".git")
+	raw, err := os.ReadFile(filepath.Join(gitDir, "HEAD"))
+	if err != nil {
+		return "", false, false
+	}
+	line := strings.TrimSpace(string(raw))
+	if rest, isRef := strings.CutPrefix(line, "ref:"); isRef {
+		ref := strings.TrimSpace(rest)
+		if ref == "" {
+			return "", false, false
+		}
+		resolved, found := readGitRef(gitDir, ref)
+		if !found {
+			return "", false, false
+		}
+		return resolved, false, true
+	}
+	if isFullGitHash(line) {
+		return line, true, true
+	}
+	return "", false, false
+}
+
+// readGitRef 读取 gitDir 下 ref 指向的 commit：先看松散 refs 文件，再回退到
+// packed-refs。found 为 false 表示两处都没有该 ref（或文件不可读）。
+func readGitRef(gitDir, ref string) (commit string, found bool) {
+	if data, err := os.ReadFile(filepath.Join(gitDir, filepath.FromSlash(ref))); err == nil {
+		if hash := strings.TrimSpace(string(data)); hash != "" {
+			return hash, true
+		}
+	}
+	packed, err := os.ReadFile(filepath.Join(gitDir, "packed-refs"))
+	if err != nil {
+		return "", false
+	}
+	for _, line := range strings.Split(string(packed), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "^") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) == 2 && fields[1] == ref {
+			return fields[0], true
+		}
+	}
+	return "", false
+}
+
+// isFullGitHash 报告 s 是否是完整长度的 git commit hash（SHA-1 或 SHA-256）。
+func isFullGitHash(s string) bool {
+	if len(s) != 40 && len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') {
+			return false
+		}
+	}
+	return true
 }
 
 // sourceCacheRefs 对 cacheRoot 下每个缓存做可达性分析，返回

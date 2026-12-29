@@ -17,6 +17,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 )
 
 // RegisteredSkill 是一次注册的结果：入库技能的标识与路径。
@@ -25,6 +27,9 @@ type RegisteredSkill struct {
 	Category string
 	Path     string // 绝对路径
 	Outcome  RegisterOutcome
+	// Lint 是注册时基于已读取的 SKILL.md 字节计算的 lint 结果，
+	// 供调用方直接输出提示，避免为 lint 再次读盘。
+	Lint *LintResult
 }
 
 // RegisterOutcome 描述单个技能的注册结果类型。
@@ -82,8 +87,13 @@ func (r *Registry) Register(srcDir, category string, origin SkillOrigin, force b
 	}
 	srcDir = staged
 
-	// 1. 写入前验证 candidate。
-	name, _, verr := ValidateCandidate(srcDir)
+	// 1. 只读一次 SKILL.md：写入前验证与后续 lint 复用同一份字节。
+	data, readErr := os.ReadFile(filepath.Join(srcDir, "SKILL.md"))
+	if readErr != nil {
+		return nil, fmt.Errorf("validating skill at %s: %w", srcDir,
+			fmt.Errorf("missing SKILL.md in %s: %w", srcDir, readErr))
+	}
+	name, _, verr := validateCandidateBytes(data)
 	if verr != nil {
 		return nil, fmt.Errorf("validating skill at %s: %w", srcDir, verr)
 	}
@@ -94,14 +104,31 @@ func (r *Registry) Register(srcDir, category string, origin SkillOrigin, force b
 		return nil, cerr
 	}
 
+	lint := lintSkillData(filepath.Join(cat, name), data, true)
+
 	// 3. 检查同名（全局唯一身份）：刷新/替换，或跨 category 拒绝。
 	existing, _ := r.FindSkillCategories(name)
 	if len(existing) > 0 {
-		return r.registerExisting(srcDir, name, cat, existing, origin, force)
+		return r.registerExisting(srcDir, name, cat, existing, origin, force, lint)
 	}
 
 	// 4. 新建：物化到 <category>/<name>。
-	return r.createNewSkill(srcDir, name, cat, origin)
+	return r.createNewSkill(srcDir, name, cat, origin, lint)
+}
+
+// validateCandidateBytes 是 ValidateCandidate 的内存版本：校验规则与错误
+// 消息保持一致，供已读取 SKILL.md 字节的路径复用，避免重复读盘。
+func validateCandidateBytes(data []byte) (name, description string, err error) {
+	fm := parseFrontmatterBytes(data)
+	name = strings.TrimSpace(fm.Name)
+	if err := ValidateSkillName(name); err != nil {
+		return "", "", fmt.Errorf("invalid skill name: %w", err)
+	}
+	description = strings.TrimSpace(fm.Description)
+	if err := ValidateDescription(description); err != nil {
+		return "", "", fmt.Errorf("invalid description: %w", err)
+	}
+	return name, description, nil
 }
 
 // stageSourceDir 把单文件 SKILL.md 来源物化为临时目录；目录来源原样返回。
@@ -137,7 +164,7 @@ func findCategoryMatch(existing []SkillMatch, cat string) *SkillMatch {
 
 // registerExisting 处理同名技能：同 category 走刷新/替换，
 // 跨 category 则全局唯一拒绝（force 不绕开此不变量）。
-func (r *Registry) registerExisting(srcDir, name, cat string, existing []SkillMatch, origin SkillOrigin, force bool) (*RegisteredSkill, error) {
+func (r *Registry) registerExisting(srcDir, name, cat string, existing []SkillMatch, origin SkillOrigin, force bool, lint *LintResult) (*RegisteredSkill, error) {
 	sameCat := findCategoryMatch(existing, cat)
 	if sameCat == nil {
 		cats := make([]string, 0, len(existing))
@@ -146,12 +173,12 @@ func (r *Registry) registerExisting(srcDir, name, cat string, existing []SkillMa
 		}
 		return nil, &NameConflictError{Name: name, Categories: cats}
 	}
-	return r.refreshSkill(srcDir, name, cat, sameCat, origin, force)
+	return r.refreshSkill(srcDir, name, cat, sameCat, origin, force, lint)
 }
 
 // refreshSkill 刷新同 category 同名技能：同 Source 或 force 时覆盖并回写
 // Origin；不同 Source 且非 force 时返回 CrossSourceError。
-func (r *Registry) refreshSkill(srcDir, name, cat string, sameCat *SkillMatch, origin SkillOrigin, force bool) (*RegisteredSkill, error) {
+func (r *Registry) refreshSkill(srcDir, name, cat string, sameCat *SkillMatch, origin SkillOrigin, force bool, lint *LintResult) (*RegisteredSkill, error) {
 	read := r.ReadOrigin(sameCat.Path)
 	if origin.Source != "" && read.Valid && read.Origin.Source != "" &&
 		read.Origin.Source != origin.Source && !force {
@@ -172,11 +199,11 @@ func (r *Registry) refreshSkill(srcDir, name, cat string, sameCat *SkillMatch, o
 	if err := r.WriteOrigin(sameCat.Path, origin); err != nil {
 		return nil, fmt.Errorf("writing origin for %q: %w", name, err)
 	}
-	return &RegisteredSkill{Name: name, Category: cat, Path: sameCat.Path, Outcome: outcome}, nil
+	return &RegisteredSkill{Name: name, Category: cat, Path: sameCat.Path, Outcome: outcome, Lint: lint}, nil
 }
 
 // createNewSkill 物化新技能到 <category>/<name> 并写 Origin。
-func (r *Registry) createNewSkill(srcDir, name, cat string, origin SkillOrigin) (*RegisteredSkill, error) {
+func (r *Registry) createNewSkill(srcDir, name, cat string, origin SkillOrigin, lint *LintResult) (*RegisteredSkill, error) {
 	dest := filepath.Join(r.skillsDir(), cat, name)
 	if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
 		return nil, fmt.Errorf("creating category dir: %w", err)
@@ -188,7 +215,71 @@ func (r *Registry) createNewSkill(srcDir, name, cat string, origin SkillOrigin) 
 		os.RemoveAll(dest)
 		return nil, fmt.Errorf("writing origin for %q: %w", name, err)
 	}
-	return &RegisteredSkill{Name: name, Category: cat, Path: dest, Outcome: OutcomeCreated}, nil
+	return &RegisteredSkill{Name: name, Category: cat, Path: dest, Outcome: OutcomeCreated, Lint: lint}, nil
+}
+
+// ResolveUniqueSkills 用一次 Registry 目录扫描解析多个名称，语义与逐个
+// 调用 ResolveUniqueSkill 一致：按输入顺序返回结果，遇到首个错误即返回。
+func (r *Registry) ResolveUniqueSkills(names []string) ([]*SkillResolution, error) {
+	index, err := r.scanSkillIndex()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*SkillResolution, 0, len(names))
+	for _, name := range names {
+		res, rerr := resolveUniqueFromMatches(name, index[name])
+		if rerr != nil {
+			return nil, rerr
+		}
+		out = append(out, res)
+	}
+	return out, nil
+}
+
+// scanSkillIndex 一次遍历 skills/<category>/<name> 构建 name → 命中列表索引。
+func (r *Registry) scanSkillIndex() (map[string][]SkillMatch, error) {
+	skillsDir := r.skillsDir()
+	categories, err := os.ReadDir(skillsDir)
+	if err != nil {
+		return nil, err
+	}
+	index := make(map[string][]SkillMatch)
+	for _, cat := range categories {
+		if !cat.IsDir() {
+			continue
+		}
+		catDir := filepath.Join(skillsDir, cat.Name())
+		entries, rerr := os.ReadDir(catDir)
+		if rerr != nil {
+			continue
+		}
+		for _, e := range entries {
+			name := e.Name()
+			index[name] = append(index[name], SkillMatch{
+				Path:     filepath.Join(catDir, name),
+				Category: cat.Name(),
+			})
+		}
+	}
+	return index, nil
+}
+
+// resolveUniqueFromMatches 与 ResolveUniqueSkill 的判定逻辑一致。
+func resolveUniqueFromMatches(name string, matches []SkillMatch) (*SkillResolution, error) {
+	if len(matches) == 0 {
+		return nil, &NameNotFoundError{Name: name}
+	}
+	if len(matches) > 1 {
+		cats := make([]string, 0, len(matches))
+		paths := make([]string, 0, len(matches))
+		for _, m := range matches {
+			cats = append(cats, m.Category)
+			paths = append(paths, m.Path)
+		}
+		sort.Strings(cats)
+		return nil, &NameConflictError{Name: name, Categories: cats, Paths: paths}
+	}
+	return &SkillResolution{Name: name, Category: matches[0].Category, Path: matches[0].Path}, nil
 }
 
 // replaceDir 用 src 内容覆盖 dest（保留 dest 路径，先写旁路再替换）。

@@ -1,7 +1,7 @@
 // cmd/lint.go 实现 `sm lint`：批量复审注册表 skills 的质量。
 //
-// 复用 registry.ScoreSkill（启发式评分）与 registry.LintSkill（frontmatter
-// findings），不新增评分逻辑——纯组合与格式化。纯读，不改任何文件。
+// 复用 registry.EvaluateSkill（单次读取 SKILL.md 同时给出启发式评分与
+// frontmatter findings），不新增评分逻辑——纯组合与格式化。纯读，不改任何文件。
 
 package cmd
 
@@ -63,8 +63,7 @@ when any skill has an error-level finding (useful in CI).`,
 				}
 				total++
 				rel := filepath.Join(category, d.Name)
-				score := reg.ScoreSkill(rel)
-				lint := reg.LintSkill(rel)
+				score, lint := reg.EvaluateSkill(rel)
 
 				status, detail := "✓", ""
 				switch {

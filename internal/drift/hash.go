@@ -120,8 +120,74 @@ func hashDirectoryDual(dir string) (fullHash, sourceHash string, err error) {
 	return hex.EncodeToString(full.Sum(nil)), hex.EncodeToString(source.Sum(nil)), nil
 }
 
-func hashDirectory(dir string) (string, error) {
-	full, _, err := hashDirectoryDual(dir)
+// hashResult holds the memoized outcome of one directory hash computation.
+type hashResult struct {
+	fullHash   string
+	sourceHash string
+	err        error
+}
+
+// hashCall is an in-flight or completed cache entry; done is closed once
+// result is populated so concurrent aliases wait instead of re-hashing.
+type hashCall struct {
+	done   chan struct{}
+	result hashResult
+}
+
+// hashCache memoizes directory hashes by canonical (symlink-resolved) path so
+// that multiple agent destinations pointing at the same registry original are
+// walked and hashed only once per Inspect call. Callers may share a cache for
+// both expected (registry) and actual (installed) hashes.
+type hashCache struct {
+	mu      sync.Mutex
+	entries map[string]*hashCall
+	// compute defaults to hashDirectoryDual; tests may substitute a counter.
+	compute func(dir string) (fullHash, sourceHash string, err error)
+}
+
+func newHashCache() *hashCache {
+	return &hashCache{
+		entries: make(map[string]*hashCall),
+		compute: hashDirectoryDual,
+	}
+}
+
+// canonicalHashKey resolves symlinks and makes the path absolute so distinct
+// agent symlinks to the same real directory collapse onto one cache entry.
+// Paths that cannot be resolved (e.g. missing) fall back to their cleaned form.
+func canonicalHashKey(dir string) string {
+	resolved := dir
+	if r, err := filepath.EvalSymlinks(dir); err == nil {
+		resolved = r
+	}
+	if abs, err := filepath.Abs(resolved); err == nil {
+		return abs
+	}
+	return filepath.Clean(resolved)
+}
+
+// hashDual returns the full and source hashes for dir, computing them at most
+// once per canonical path. Concurrent callers for the same path wait for the
+// single in-flight computation and observe its result (including errors).
+func (c *hashCache) hashDual(dir string) (string, string, error) {
+	key := canonicalHashKey(dir)
+	c.mu.Lock()
+	if call, ok := c.entries[key]; ok {
+		c.mu.Unlock()
+		<-call.done
+		return call.result.fullHash, call.result.sourceHash, call.result.err
+	}
+	call := &hashCall{done: make(chan struct{})}
+	c.entries[key] = call
+	c.mu.Unlock()
+
+	call.result.fullHash, call.result.sourceHash, call.result.err = c.compute(key)
+	close(call.done)
+	return call.result.fullHash, call.result.sourceHash, call.result.err
+}
+
+func (c *hashCache) hash(dir string) (string, error) {
+	full, _, err := c.hashDual(dir)
 	return full, err
 }
 

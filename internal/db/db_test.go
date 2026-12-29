@@ -429,6 +429,51 @@ func seedLargeInstallations(tb testing.TB, database *DB, rows, projects int) {
 	}
 }
 
+func TestGetRecentInstallations(t *testing.T) {
+	dir := t.TempDir()
+	database, err := Open(filepath.Join(dir, "test.db"))
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	defer database.Close()
+
+	// 显式写入不同时间戳，避免同秒 CURRENT_TIMESTAMP 导致排序不确定。
+	for i, ts := range []string{"2024-01-01 00:00:00", "2024-01-02 00:00:00", "2024-01-03 00:00:00"} {
+		if _, err := database.db.Exec(
+			"INSERT INTO installations (project_path, profile, skills, mcp, installed_at) VALUES (?, ?, ?, ?, ?)",
+			fmt.Sprintf("/project/%d", i), "default", "[]", "[]", ts,
+		); err != nil {
+			t.Fatalf("insert row %d failed: %v", i, err)
+		}
+	}
+
+	recent, err := database.GetRecentInstallations(2)
+	if err != nil {
+		t.Fatalf("GetRecentInstallations failed: %v", err)
+	}
+	if len(recent) != 2 {
+		t.Fatalf("Expected 2 installations, got %d", len(recent))
+	}
+	if recent[0].ProjectPath != "/project/2" || recent[1].ProjectPath != "/project/1" {
+		t.Fatalf("Expected newest first [/project/2 /project/1], got [%s %s]", recent[0].ProjectPath, recent[1].ProjectPath)
+	}
+
+	// limit 大于总数时返回全部。
+	all, err := database.GetRecentInstallations(10)
+	if err != nil {
+		t.Fatalf("GetRecentInstallations(10) failed: %v", err)
+	}
+	if len(all) != 3 {
+		t.Fatalf("Expected 3 installations, got %d", len(all))
+	}
+
+	// GetAllInstallations 签名与行为保持不变。
+	full, err := database.GetAllInstallations()
+	if err != nil || len(full) != 3 {
+		t.Fatalf("GetAllInstallations = %d, %v", len(full), err)
+	}
+}
+
 func BenchmarkGetInstallationsLarge(b *testing.B) {
 	dir := b.TempDir()
 	database, err := Open(filepath.Join(dir, "bench.db"))

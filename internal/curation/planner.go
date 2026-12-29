@@ -231,15 +231,36 @@ func (pl *Plan) NeedsAction() bool {
 // 共享同一目录的多个工具（如 .agents/skills）只产出一条记录：避免同一物理实体
 // 被重复提案与重复移除；共享代理名收集在 Agents 中供 ownership 判定。
 func (p *Planner) scanProjectInstalls() []InstalledSkill {
-	regDir := p.registry.Dir()
-	var out []InstalledSkill
-	index := map[string]int{}
+	regRoot, err := filepath.Abs(p.registry.Dir())
+	if err != nil {
+		regRoot = p.registry.Dir()
+	}
+
+	// 先按目录路径去重：多个工具共享同一项目技能目录（如 .agents/skills）
+	// 时只遍历一次，并把共享代理名收集到 Agents。
+	type dirGroup struct {
+		dir    string
+		agents []string
+	}
+	var groups []dirGroup
+	groupIdx := map[string]int{}
 	for _, t := range p.tools {
 		dir := tool.GetProjectSkillDir(t, p.projectDir)
 		if dir == "" {
 			continue
 		}
-		entries, err := os.ReadDir(dir)
+		key := filepath.Clean(dir)
+		if i, ok := groupIdx[key]; ok {
+			groups[i].agents = appendUnique(groups[i].agents, t.Name)
+			continue
+		}
+		groupIdx[key] = len(groups)
+		groups = append(groups, dirGroup{dir: key, agents: []string{t.Name}})
+	}
+
+	var out []InstalledSkill
+	for _, g := range groups {
+		entries, err := os.ReadDir(g.dir)
 		if err != nil {
 			continue
 		}
@@ -247,24 +268,23 @@ func (p *Planner) scanProjectInstalls() []InstalledSkill {
 			if e.Name() == ".gitkeep" {
 				continue
 			}
-			linkPath := filepath.Join(dir, e.Name())
+			linkPath := filepath.Join(g.dir, e.Name())
 			info, err := os.Lstat(linkPath)
 			if err != nil {
 				continue
 			}
-			key := filepath.Clean(linkPath)
-			if i, ok := index[key]; ok {
-				out[i].Agents = appendUnique(out[i].Agents, t.Name)
-				continue
+			inst := InstalledSkill{
+				Agent:  g.agents[0],
+				Name:   e.Name(),
+				Path:   linkPath,
+				Agents: append([]string(nil), g.agents...),
 			}
-			inst := InstalledSkill{Agent: t.Name, Name: e.Name(), Path: linkPath, Agents: []string{t.Name}}
 			if info.Mode()&os.ModeSymlink != 0 {
 				inst.Kind = "symlink"
-				inst.LinkInstall = symlinkPointsInside(linkPath, regDir)
+				inst.LinkInstall = symlinkPointsInsideAbs(linkPath, regRoot)
 			} else {
 				inst.Kind = "other"
 			}
-			index[key] = len(out)
 			out = append(out, inst)
 		}
 	}
@@ -279,6 +299,16 @@ func (p *Planner) scanProjectInstalls() []InstalledSkill {
 
 // symlinkPointsInside 判断 linkPath 为符号链接且目标落在 root 之内。
 func symlinkPointsInside(linkPath, root string) bool {
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return false
+	}
+	return symlinkPointsInsideAbs(linkPath, absRoot)
+}
+
+// symlinkPointsInsideAbs 同 symlinkPointsInside，但 root 由调用方预先解析为
+// 绝对路径，避免批量扫描时对每个条目重复计算。
+func symlinkPointsInsideAbs(linkPath, absRoot string) bool {
 	target, err := os.Readlink(linkPath)
 	if err != nil {
 		return false
@@ -287,10 +317,6 @@ func symlinkPointsInside(linkPath, root string) bool {
 		target = filepath.Join(filepath.Dir(linkPath), target)
 	}
 	absTarget, err := filepath.Abs(target)
-	if err != nil {
-		return false
-	}
-	absRoot, err := filepath.Abs(root)
 	if err != nil {
 		return false
 	}

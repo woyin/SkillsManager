@@ -112,6 +112,7 @@ func Inspect(ctx context.Context, projectDir, projectArg, dbPath, registryDir st
 	}
 
 	reg := registry.New(registryDir)
+	cache := newHashCache()
 	type inspectTask struct{ name, path string }
 	type baselineCache struct {
 		once  sync.Once
@@ -171,11 +172,11 @@ func Inspect(ctx context.Context, projectDir, projectArg, dbPath, registryDir st
 				task := tasks[idx]
 				entry := baselines[task.name]
 				entry.once.Do(func() {
-					entry.skill = expectedSkill(reg, task.name, lock.Skills[task.name])
+					entry.skill = expectedSkill(reg, task.name, lock.Skills[task.name], cache)
 				})
 				skill := entry.skill
 				skill.Path = task.path
-				inspectSkill(&skill, reg)
+				inspectSkill(&skill, reg, cache)
 				results[idx] = skill
 			}
 		}()
@@ -238,7 +239,7 @@ func trackLocked(tracked map[string]map[string]bool, projectDir string, targets 
 	return nil
 }
 
-func expectedSkill(reg *registry.Registry, name string, entry *lockfile.SkillEntry) Skill {
+func expectedSkill(reg *registry.Registry, name string, entry *lockfile.SkillEntry, cache *hashCache) Skill {
 	skill := Skill{Name: name}
 	if entry != nil {
 		skill.Baseline = "lock"
@@ -261,7 +262,7 @@ func expectedSkill(reg *registry.Registry, name string, entry *lockfile.SkillEnt
 		return skill
 	}
 	skill.Source = match.Path
-	skill.ExpectedHash, err = hashDirectory(match.Path)
+	skill.ExpectedHash, err = cache.hash(match.Path)
 	if err != nil {
 		skill.Detail = "hashing Registry original: " + err.Error()
 		return skill
@@ -274,7 +275,7 @@ func expectedSkill(reg *registry.Registry, name string, entry *lockfile.SkillEnt
 	return skill
 }
 
-func inspectSkill(skill *Skill, reg *registry.Registry) {
+func inspectSkill(skill *Skill, reg *registry.Registry, cache *hashCache) {
 	if skill.Path == "" {
 		skill.Status, skill.Detail = "missing", "no installation found in project agent directories"
 		return
@@ -302,7 +303,7 @@ func inspectSkill(skill *Skill, reg *registry.Registry) {
 		}
 	}
 
-	fullHash, sourceHash, err := hashDirectoryDual(dir)
+	fullHash, sourceHash, err := cache.hashDual(dir)
 	skill.ActualHash = fullHash
 	if err != nil {
 		var linkErr *brokenLinkError

@@ -18,6 +18,8 @@ import (
 	"os"
 	"path"
 	"strings"
+	"sync"
+	"time"
 )
 
 const (
@@ -25,9 +27,24 @@ const (
 	DiscoverySchemaV2 = "https://schemas.agentskills.io/discovery/0.2.0/schema.json"
 	maxArchiveBytes   = 50 * 1024 * 1024
 	maxArchiveFiles   = 1000
+
+	httpTimeout          = 30 * time.Second
+	maxConcurrentFetches = 8
 )
 
 var errNoSkills = errors.New("no well-known skills found")
+
+// httpClient performs all discovery requests. It enforces a bounded timeout
+// and reuses idle connections. Tests may replace it to inject custom behavior.
+var httpClient = newHTTPClient()
+
+func newHTTPClient() *http.Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.MaxIdleConns = 100
+	transport.MaxIdleConnsPerHost = maxConcurrentFetches
+	transport.IdleConnTimeout = 90 * time.Second
+	return &http.Client{Timeout: httpTimeout, Transport: transport}
+}
 
 // Skill is a fully materialized Well-Known Source skill.
 type Skill struct {
@@ -97,39 +114,51 @@ func Selector(input string) string {
 // FetchAll returns the first Well-Known Source index candidate that yields one
 // or more valid skills. It supports both discovery protocol v1 and v2.
 func FetchAll(ctx context.Context, source string) ([]Skill, error) {
-	candidates, err := fetchIndexCandidates(ctx, source)
+	var skills []Skill
+	err := fetchIndexCandidates(ctx, source, func(candidate indexCandidate) bool {
+		var candidateSkills []Skill
+		if candidate.index.Schema == DiscoverySchemaV2 {
+			candidateSkills = fetchV2Skills(ctx, candidate)
+		} else if candidate.index.Schema == "" {
+			candidateSkills = fetchV1Skills(ctx, candidate)
+		}
+		if len(candidateSkills) > 0 {
+			skills = candidateSkills
+			return true
+		}
+		return false
+	})
 	if err != nil {
 		return nil, err
 	}
-	for _, candidate := range candidates {
-		var skills []Skill
-		if candidate.index.Schema == DiscoverySchemaV2 {
-			skills = fetchV2Skills(ctx, candidate)
-		} else if candidate.index.Schema == "" {
-			skills = fetchV1Skills(ctx, candidate)
-		}
-		if len(skills) > 0 {
-			return skills, nil
-		}
+	if len(skills) == 0 {
+		return nil, errNoSkills
 	}
-	return nil, errNoSkills
+	return skills, nil
 }
 
-func fetchIndexCandidates(ctx context.Context, source string) ([]indexCandidate, error) {
+// fetchIndexCandidates probes candidate index URLs one at a time in priority
+// order, invoking visit for each successfully decoded index. Probing stops as
+// soon as visit returns true, avoiding further HTTP requests. Remaining
+// candidates are only probed when earlier ones yield no usable skills.
+func fetchIndexCandidates(ctx context.Context, source string, visit func(indexCandidate) bool) error {
 	parsed, err := url.Parse(source)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-		return nil, fmt.Errorf("invalid Well-Known Source URL: %q", source)
+		return fmt.Errorf("invalid Well-Known Source URL: %q", source)
 	}
 
-	var candidates []indexCandidate
 	for _, base := range candidateBases(parsed) {
 		for _, wellKnownPath := range []string{".well-known/agent-skills", ".well-known/skills"} {
-			if cand := tryFetchIndex(ctx, base, wellKnownPath); cand != nil {
-				candidates = append(candidates, *cand)
+			cand := tryFetchIndex(ctx, base, wellKnownPath)
+			if cand == nil {
+				continue
+			}
+			if visit(*cand) {
+				return nil
 			}
 		}
 	}
-	return candidates, nil
+	return nil
 }
 
 // candidateBases 从解析后的 URL 生成候选 base：带路径的完整 base，
@@ -151,7 +180,7 @@ func tryFetchIndex(ctx context.Context, base, wellKnownPath string) *indexCandid
 	if err != nil {
 		return nil
 	}
-	response, err := http.DefaultClient.Do(req)
+	response, err := httpClient.Do(req)
 	if err != nil || response.StatusCode < 200 || response.StatusCode >= 300 {
 		if response != nil {
 			response.Body.Close()
@@ -167,6 +196,46 @@ func tryFetchIndex(ctx context.Context, base, wellKnownPath string) *indexCandid
 	return &indexCandidate{baseURL: base, wellKnownPath: wellKnownPath, indexURL: indexURL, index: index}
 }
 
+// fetcher issues artifact HTTP requests through a shared semaphore so that
+// concurrent skill and file fetches stay bounded.
+type fetcher struct {
+	ctx context.Context
+	sem chan struct{}
+}
+
+func newFetcher(ctx context.Context, limit int) *fetcher {
+	return &fetcher{ctx: ctx, sem: make(chan struct{}, limit)}
+}
+
+func (f *fetcher) fetchBytes(sourceURL string) ([]byte, bool) {
+	f.sem <- struct{}{}
+	defer func() { <-f.sem }()
+	return fetchBytes(f.ctx, sourceURL)
+}
+
+// forEachConcurrent runs fn for every index in [0, n) using at most limit
+// goroutines and waits for all of them to finish.
+func forEachConcurrent(n, limit int, fn func(int)) {
+	if n <= 0 {
+		return
+	}
+	if limit <= 0 || limit > n {
+		limit = n
+	}
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, limit)
+	for i := 0; i < n; i++ {
+		sem <- struct{}{}
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			fn(i)
+		}(i)
+	}
+	wg.Wait()
+}
+
 func fetchV1Skills(ctx context.Context, candidate indexCandidate) []Skill {
 	entries := make([]v1Entry, 0, len(candidate.index.Skills))
 	for _, raw := range candidate.index.Skills {
@@ -176,27 +245,36 @@ func fetchV1Skills(ctx context.Context, candidate indexCandidate) []Skill {
 		}
 		entries = append(entries, entry)
 	}
-	var skills []Skill
-	for _, entry := range entries {
-		if skill := fetchV1Skill(ctx, candidate, entry); skill != nil {
+	results := make([]*Skill, len(entries))
+	f := newFetcher(ctx, maxConcurrentFetches)
+	forEachConcurrent(len(entries), maxConcurrentFetches, func(i int) {
+		results[i] = fetchV1Skill(f, candidate, entries[i])
+	})
+	skills := make([]Skill, 0, len(entries))
+	for _, skill := range results {
+		if skill != nil {
 			skills = append(skills, *skill)
 		}
 	}
 	return skills
 }
 
-func fetchV1Skill(ctx context.Context, candidate indexCandidate, entry v1Entry) *Skill {
+func fetchV1Skill(f *fetcher, candidate indexCandidate, entry v1Entry) *Skill {
 	skillBase := strings.TrimSuffix(candidate.baseURL, "/") + "/" + candidate.wellKnownPath + "/" + entry.Name
+	contents := make([][]byte, len(entry.Files))
+	found := make([]bool, len(entry.Files))
+	forEachConcurrent(len(entry.Files), maxConcurrentFetches, func(i int) {
+		contents[i], found[i] = f.fetchBytes(skillBase + "/" + entry.Files[i])
+	})
 	files := make(map[string][]byte, len(entry.Files))
-	for _, filePath := range entry.Files {
-		content, ok := fetchBytes(ctx, skillBase+"/"+filePath)
-		if !ok {
+	for i, filePath := range entry.Files {
+		if !found[i] {
 			if strings.EqualFold(filePath, "SKILL.md") {
 				return nil
 			}
 			continue
 		}
-		files[filePath] = content
+		files[filePath] = contents[i]
 	}
 	skillMD := files["SKILL.md"]
 	name, description, ok := parseSkillMetadata(skillMD)
@@ -207,36 +285,47 @@ func fetchV1Skill(ctx context.Context, candidate indexCandidate, entry v1Entry) 
 }
 
 func fetchV2Skills(ctx context.Context, candidate indexCandidate) []Skill {
-	var skills []Skill
-	for _, raw := range candidate.index.Skills {
-		var entry v2Entry
-		if json.Unmarshal(raw, &entry) != nil || !validV2Entry(entry) {
-			continue
+	results := make([]*Skill, len(candidate.index.Skills))
+	f := newFetcher(ctx, maxConcurrentFetches)
+	forEachConcurrent(len(candidate.index.Skills), maxConcurrentFetches, func(i int) {
+		results[i] = fetchV2Skill(f, candidate, candidate.index.Skills[i])
+	})
+	skills := make([]Skill, 0, len(candidate.index.Skills))
+	for _, skill := range results {
+		if skill != nil {
+			skills = append(skills, *skill)
 		}
-		artifactURL, err := resolveURL(candidate.indexURL, entry.URL)
-		if err != nil {
-			continue
-		}
-		content, ok := fetchBytes(ctx, artifactURL)
-		if !ok || digest(content) != entry.Digest {
-			continue
-		}
-		var files map[string][]byte
-		if entry.Type == "skill-md" {
-			files = map[string][]byte{"SKILL.md": content}
-		} else {
-			files, err = extractArchive(content, artifactURL)
-			if err != nil {
-				continue
-			}
-		}
-		name, description, ok := parseSkillMetadata(files["SKILL.md"])
-		if !ok {
-			continue
-		}
-		skills = append(skills, Skill{Name: name, Description: description, InstallName: entry.Name, SourceURL: artifactURL, Files: files})
 	}
 	return skills
+}
+
+func fetchV2Skill(f *fetcher, candidate indexCandidate, raw json.RawMessage) *Skill {
+	var entry v2Entry
+	if json.Unmarshal(raw, &entry) != nil || !validV2Entry(entry) {
+		return nil
+	}
+	artifactURL, err := resolveURL(candidate.indexURL, entry.URL)
+	if err != nil {
+		return nil
+	}
+	content, ok := f.fetchBytes(artifactURL)
+	if !ok || digest(content) != entry.Digest {
+		return nil
+	}
+	var files map[string][]byte
+	if entry.Type == "skill-md" {
+		files = map[string][]byte{"SKILL.md": content}
+	} else {
+		files, err = extractArchive(content, artifactURL)
+		if err != nil {
+			return nil
+		}
+	}
+	name, description, ok := parseSkillMetadata(files["SKILL.md"])
+	if !ok {
+		return nil
+	}
+	return &Skill{Name: name, Description: description, InstallName: entry.Name, SourceURL: artifactURL, Files: files}
 }
 
 func validV1Entry(entry v1Entry) bool {
@@ -290,7 +379,7 @@ func fetchBytes(ctx context.Context, sourceURL string) ([]byte, bool) {
 	if err != nil {
 		return nil, false
 	}
-	response, err := http.DefaultClient.Do(req)
+	response, err := httpClient.Do(req)
 	if err != nil || response.StatusCode < 200 || response.StatusCode >= 300 {
 		if response != nil {
 			response.Body.Close()

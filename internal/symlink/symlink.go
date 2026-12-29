@@ -103,6 +103,71 @@ func FindPointingTo(searchDir, target string) ([]string, error) {
 	return results, err
 }
 
+// Index 是符号链接目标索引：canonical target -> []linkPath。
+// 一次扫描多个目录后，可对任意目标做 O(1) 查找，避免批量清理时
+// 对每个目标重复 WalkDir + EvalSymlinks（O(目标数 × 目录条目数)）。
+type Index struct {
+	byTarget map[string][]string
+}
+
+// BuildIndex 扫描 dirs 中各目录一次，构建 canonical target -> 链接路径映射。
+// 语义与 FindPointingTo 一致：包含悬空链接、规整相对目标、跳过错误条目；
+// 重复目录与重复链接路径会被去重。
+func BuildIndex(dirs []string) *Index {
+	idx := &Index{byTarget: make(map[string][]string)}
+	seenDir := make(map[string]bool, len(dirs))
+	seenLink := make(map[string]bool)
+
+	for _, dir := range dirs {
+		if dir == "" || seenDir[dir] {
+			continue
+		}
+		seenDir[dir] = true
+		_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+			if err != nil {
+				return nil // 跳过错误条目
+			}
+			if d.Type()&os.ModeSymlink == 0 {
+				return nil
+			}
+			if seenLink[path] {
+				return nil
+			}
+			linkTarget, err := os.Readlink(path)
+			if err != nil {
+				return nil
+			}
+			if !filepath.IsAbs(linkTarget) {
+				linkTarget = filepath.Join(filepath.Dir(path), linkTarget)
+			}
+			canon, err := comparablePath(linkTarget)
+			if err != nil {
+				return nil
+			}
+			seenLink[path] = true
+			idx.byTarget[canon] = append(idx.byTarget[canon], path)
+			return nil
+		})
+	}
+	return idx
+}
+
+// FindPointingTo 返回索引中指向 target 的全部链接路径（target 会规整为
+// comparable path）。返回值是副本，调用方可安全修改。
+func (i *Index) FindPointingTo(target string) ([]string, error) {
+	canon, err := comparablePath(target)
+	if err != nil {
+		return nil, err
+	}
+	links := i.byTarget[canon]
+	if len(links) == 0 {
+		return nil, nil
+	}
+	out := make([]string, len(links))
+	copy(out, links)
+	return out, nil
+}
+
 // comparablePath 返回 path 的规整绝对路径（尽量 EvalSymlinks）。
 // 即便 EvalSymlinks 失败也尽量返回可用结果，而非报错。
 func comparablePath(path string) (string, error) {

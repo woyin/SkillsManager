@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"github.com/spf13/cobra"
 	"github.com/woyin/skills-manager/internal/lockfile"
@@ -170,21 +171,20 @@ func registerFromLocalDir(reg *registry.Registry, source, category string, skill
 		return err
 	}
 
-	for _, s := range selected {
-		origin := registry.SkillOrigin{
+	origins := make([]registry.SkillOrigin, len(selected))
+	for i, s := range selected {
+		origins[i] = registry.SkillOrigin{
 			SourceKind: registry.SourceLocalSnapshot,
 			Source:     source,
 			SubPath:    relOrDot(source, s.Path),
 		}
-		res, err := reg.Register(s.Path, category, origin, force)
-		if err != nil {
-			return fmt.Errorf("registering skill %q: %w", s.Name, err)
+	}
+	results, errs := registerMany(reg, selected, origins, category, force)
+	for i, s := range selected {
+		if errs[i] != nil {
+			return fmt.Errorf("registering skill %q: %w", s.Name, errs[i])
 		}
-		printRegisterResult(source, res, force)
-		// lint warnings (non-blocking)
-		if rel := skillRelForLint(res.Path); rel != "" {
-			printSkillLint(reg, []string{rel})
-		}
+		printRegisteredSkill(source, results[i], force)
 	}
 	return nil
 }
@@ -242,14 +242,23 @@ func registerFromGit(reg *registry.Registry, source, category string, skillNames
 		return err
 	}
 
-	for _, s := range selected {
-		res, err := registerSingleGitSkill(reg, source, category, s.Path, relOrDot(cloneRoot, s.Path), normalizedRef, refKind, commit, force)
-		if err != nil {
-			return err
+	origins := make([]registry.SkillOrigin, len(selected))
+	for i, s := range selected {
+		origins[i] = registry.SkillOrigin{
+			SourceKind: registry.SourceGit,
+			Source:     source,
+			Ref:        normalizedRef,
+			RefKind:    refKind,
+			SubPath:    relOrDot(cloneRoot, s.Path),
+			Commit:     commit,
 		}
-		if rel := skillRelForLint(res.Path); rel != "" {
-			printSkillLint(reg, []string{rel})
+	}
+	results, errs := registerMany(reg, selected, origins, category, force)
+	for i := range selected {
+		if errs[i] != nil {
+			return fmt.Errorf("registering skill: %w", errs[i])
 		}
+		printRegisteredSkill(source, results[i], force)
 	}
 	return nil
 }
@@ -326,6 +335,101 @@ func printRegisterResult(source string, res *registry.RegisteredSkill, force boo
 	}
 	fmt.Println("  Run `sm list` to see the Registry.")
 	fmt.Println("  Run `sm install <name>` to deploy into a project.")
+}
+
+// maxRegisterWorkers 限制多技能并发注册/哈希的 worker 数。
+const maxRegisterWorkers = 8
+
+// registerMany 用有界 worker pool 并发注册多个技能，按输入顺序返回结果。
+// 同名技能组按输入顺序串行处理，避免并发写同一目标目录并保持冲突/刷新
+// 语义；不同名技能并发拷贝，输出由调用方按原顺序打印。
+func registerMany(reg *registry.Registry, skills []registry.DiscoveredSkill, origins []registry.SkillOrigin, category string, force bool) ([]*registry.RegisteredSkill, []error) {
+	results := make([]*registry.RegisteredSkill, len(skills))
+	errs := make([]error, len(skills))
+	if len(skills) == 0 {
+		return results, errs
+	}
+
+	groups := make(map[string][]int, len(skills))
+	order := make([]string, 0, len(skills))
+	for i, s := range skills {
+		key := s.Name
+		if _, ok := groups[key]; !ok {
+			order = append(order, key)
+		}
+		groups[key] = append(groups[key], i)
+	}
+	var singles []int
+	var serialGroups [][]int
+	for _, key := range order {
+		idxs := groups[key]
+		if len(idxs) == 1 {
+			singles = append(singles, idxs[0])
+		} else {
+			serialGroups = append(serialGroups, idxs)
+		}
+	}
+
+	workers := maxRegisterWorkers
+	if workers > len(singles) {
+		workers = len(singles)
+	}
+	if workers > 0 {
+		jobs := make(chan int)
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for w := 0; w < workers; w++ {
+			go func() {
+				defer wg.Done()
+				for i := range jobs {
+					results[i], errs[i] = reg.Register(skills[i].Path, category, origins[i], force)
+				}
+			}()
+		}
+		for _, i := range singles {
+			jobs <- i
+		}
+		close(jobs)
+		wg.Wait()
+	}
+	for _, g := range serialGroups {
+		for _, i := range g {
+			results[i], errs[i] = reg.Register(skills[i].Path, category, origins[i], force)
+			if errs[i] != nil {
+				break
+			}
+		}
+	}
+	return results, errs
+}
+
+// printRegisteredSkill 打印注册结果与 lint 警告；lint 复用 Register 已读取
+// 的 SKILL.md 字节，避免再次读盘。
+func printRegisteredSkill(source string, res *registry.RegisteredSkill, force bool) {
+	if res == nil {
+		return
+	}
+	printRegisterResult(source, res, force)
+	if res.Lint == nil {
+		return
+	}
+	rel := skillRelForLint(res.Path)
+	if rel == "" {
+		return
+	}
+	printLintResult(rel, res.Lint)
+}
+
+// printLintResult 输出单个技能的 lint 发现；无发现时不输出。
+func printLintResult(rel string, res *registry.LintResult) {
+	if res == nil || len(res.Findings) == 0 {
+		return
+	}
+	fmt.Fprintf(os.Stderr, "\n⚠ Lint warnings for %s:\n", rel)
+	for _, line := range res.FormatLintFindings() {
+		fmt.Fprintln(os.Stderr, line)
+	}
+	fmt.Fprintf(os.Stderr, "\nThese issues do not block registration but may prevent the skill from being triggered by agents.\n")
 }
 
 // printSkillLint 对刚入库的技能做 frontmatter lint，问题以非阻塞警告

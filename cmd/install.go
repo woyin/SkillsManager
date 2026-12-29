@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -203,11 +204,10 @@ func installFromRegistry(namesArg string) error {
 	}
 
 	// 预检：每个名称必须存在且唯一，否则零副作用（绝不联网）。
+	// 用一次目录扫描解析全部名称，避免逐名重复扫盘。
 	reg := registry.New(RegistryDir)
-	for _, name := range names {
-		if _, err := reg.ResolveUniqueSkill(name); err != nil {
-			return fmt.Errorf("registry install: %w", err)
-		}
+	if _, err := reg.ResolveUniqueSkills(names); err != nil {
+		return fmt.Errorf("registry install: %w", err)
 	}
 
 	projectDir, err := project.ResolveProjectDir(installDir)
@@ -606,7 +606,8 @@ func ensureSkillsInRegistry(skills []registry.DiscoveredSkill, originSource, ori
 		}
 	}
 
-	for _, s := range skills {
+	origins := make([]registry.SkillOrigin, len(skills))
+	for i, s := range skills {
 		// 用统一 Register 原语：写入前验证、跨来源保护、ref-kind origin。
 		origin := registry.SkillOrigin{SubPath: "."}
 		if sourceRoot != "" && originSource != "" {
@@ -638,12 +639,15 @@ func ensureSkillsInRegistry(skills []registry.DiscoveredSkill, originSource, ori
 				SubPath:    ".",
 			}
 		}
-		// Direct Install 对同名不同源默认覆盖（历史行为），但提示影响。
-		res, err := reg.Register(s.Path, registry.Global, origin, true)
-		if err != nil {
-			return nil, fmt.Errorf("registering skill %q: %w", s.Name, err)
+		origins[i] = origin
+	}
+	// Direct Install 对同名不同源默认覆盖（历史行为）；多技能并发注册。
+	results, errs := registerMany(reg, skills, origins, registry.Global, true)
+	for i, s := range skills {
+		if errs[i] != nil {
+			return nil, fmt.Errorf("registering skill %q: %w", s.Name, errs[i])
 		}
-		paths[s.Name] = res.Path
+		paths[s.Name] = results[i].Path
 	}
 	return paths, nil
 }
@@ -828,19 +832,49 @@ func writeProjectLock(source, sourceRoot string, skills []registry.DiscoveredSki
 		meta = lockfile.SourceMeta{SourceType: "local", SourceURL: ""}
 	}
 
+	// 多技能并发计算目录哈希（有界 worker pool），按原顺序组装条目，
+	// 保证最终 skills-lock.json 内容与串行结果完全一致。
+	type hashResult struct {
+		hash string
+		err  error
+	}
+	hashes := make([]hashResult, len(skills))
+	workers := maxRegisterWorkers
+	if workers > len(skills) {
+		workers = len(skills)
+	}
+	if workers > 0 {
+		jobs := make(chan int)
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for w := 0; w < workers; w++ {
+			go func() {
+				defer wg.Done()
+				for i := range jobs {
+					h, err := lockfile.ComputeHash(skills[i].Path)
+					hashes[i] = hashResult{hash: h, err: err}
+				}
+			}()
+		}
+		for i := range skills {
+			jobs <- i
+		}
+		close(jobs)
+		wg.Wait()
+	}
 	entries := make(map[string]*lockfile.SkillEntry, len(skills))
-	for _, s := range skills {
+	for i, s := range skills {
 		skillPath := ""
 		if sourceRoot != "" && !wellknown.IsSource(source) {
 			if rel, err := filepath.Rel(sourceRoot, s.Path); err == nil {
 				skillPath = filepath.ToSlash(filepath.Join(rel, "SKILL.md"))
 			}
 		}
-		hash, err := lockfile.ComputeHash(s.Path)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "warning: hashing %s for lockfile: %v\n", s.Name, err)
+		if hashes[i].err != nil {
+			fmt.Fprintf(os.Stderr, "warning: hashing %s for lockfile: %v\n", s.Name, hashes[i].err)
 			continue
 		}
+		hash := hashes[i].hash
 		entry := &lockfile.SkillEntry{
 			Source:       resolvedSource,
 			SourceType:   meta.SourceType,

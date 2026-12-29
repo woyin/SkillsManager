@@ -1,6 +1,7 @@
 package history
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -494,5 +495,26 @@ func TestPruneKeepsTiedLatestRollbackPoint(t *testing.T) {
 	}
 	if _, err := Resolve(data, "demo", ids[1]); err != nil {
 		t.Fatalf("just-saved rollback point removed: %v", err)
+	}
+}
+
+func BenchmarkHistoryPrune(b *testing.B) {
+	data, src := b.TempDir(), b.TempDir()
+	payload := bytes.Repeat([]byte("x"), 4<<10)
+	for i := 0; i < 12; i++ {
+		body := append(append([]byte{}, payload...), byte('a'+i))
+		if err := os.WriteFile(filepath.Join(src, "SKILL.md"), body, 0600); err != nil {
+			b.Fatal(err)
+		}
+		if _, err := Save(data, "demo", src); err != nil {
+			b.Fatal(err)
+		}
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := Prune(data, []string{"demo"}, Retention{MaxVersions: 6}, false); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

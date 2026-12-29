@@ -1259,3 +1259,99 @@ func TestDiscoverSkillsAutoFullDepth(t *testing.T) {
 		}
 	})
 }
+
+// TestTryAddSkillSkipsVisitedDirBeforeParse 验证 visitedDirs 命中时
+// tryAddSkill 在解析/收录之前直接返回：即使目录内存在合法 SKILL.md 且
+// 技能名尚未出现在 seen 中，也不会被再次加入。
+func TestTryAddSkillSkipsVisitedDirBeforeParse(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	skillDir := filepath.Join(dir, "skills", "alpha")
+	if err := os.MkdirAll(skillDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"),
+		[]byte("---\nname: alpha\ndescription: overlap\n---\n# alpha"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("seeded_visited_dir_is_skipped", func(t *testing.T) {
+		seen := map[string]bool{}
+		visited := map[string]bool{filepath.Clean(skillDir): true}
+		var skills []DiscoveredSkill
+		tryAddSkill(dir, skillDir, "alpha", "", nil, seen, visited, &skills)
+		if len(skills) != 0 {
+			t.Fatalf("visited dir should be skipped before parsing, got %d skills", len(skills))
+		}
+		if len(seen) != 0 {
+			t.Fatalf("visited dir should not mutate seen, got %v", seen)
+		}
+	})
+
+	t.Run("clean_path_dedupes_aliases", func(t *testing.T) {
+		seen := map[string]bool{}
+		visited := map[string]bool{}
+		var skills []DiscoveredSkill
+		tryAddSkill(dir, skillDir, "alpha", "", nil, seen, visited, &skills)
+		if len(skills) != 1 {
+			t.Fatalf("first attempt should add skill, got %d", len(skills))
+		}
+		if len(visited) != 1 || !visited[filepath.Clean(skillDir)] {
+			t.Fatalf("visitedDirs should record cleaned path, got %v", visited)
+		}
+		// 同一目录的别名路径（skillDir/.）应被同一个 Clean 键拦截，
+		// 且使用全新的 seen 也无法被再次收录。
+		aliasSeen := map[string]bool{}
+		var aliasSkills []DiscoveredSkill
+		tryAddSkill(dir, skillDir+string(os.PathSeparator)+".", "alpha", "", nil, aliasSeen, visited, &aliasSkills)
+		if len(aliasSkills) != 0 {
+			t.Fatalf("aliased visited dir should be skipped, got %d skills", len(aliasSkills))
+		}
+		if len(aliasSeen) != 0 {
+			t.Fatalf("aliased visited dir should not mutate seen, got %v", aliasSeen)
+		}
+	})
+}
+
+// TestDiscoverInContainersOverlapVisitedDirs 验证 "." 与 "skills" 容器
+// 重叠扫描时，每个技能目录只尝试一次，且目录布局仍被完整发现。
+func TestDiscoverInContainersOverlapVisitedDirs(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	flatDir := filepath.Join(dir, "skills", "alpha")
+	nestedDir := filepath.Join(dir, "skills", "category", "beta")
+	for _, d := range []string{flatDir, nestedDir} {
+		if err := os.MkdirAll(d, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(flatDir, "SKILL.md"),
+		[]byte("---\nname: alpha\ndescription: flat\n---\n# alpha"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nestedDir, "SKILL.md"),
+		[]byte("---\nname: beta\ndescription: nested\n---\n# beta"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	seen := map[string]bool{}
+	visited := map[string]bool{}
+	var skills []DiscoveredSkill
+	discoverInContainers(dir, nil, seen, visited, &skills)
+
+	if len(skills) != 2 {
+		t.Fatalf("expected 2 skills, got %d: %v", len(skills), skills)
+	}
+	got := map[string]bool{}
+	for _, s := range skills {
+		got[s.Name] = true
+	}
+	if !got["alpha"] || !got["beta"] {
+		t.Fatalf("expected alpha and beta, got %v", got)
+	}
+	for _, d := range []string{flatDir, filepath.Join(dir, "skills", "category"), nestedDir} {
+		if !visited[filepath.Clean(d)] {
+			t.Errorf("visitedDirs missing %q: %v", filepath.Clean(d), visited)
+		}
+	}
+}

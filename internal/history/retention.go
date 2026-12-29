@@ -20,7 +20,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -184,13 +183,14 @@ func pruneSkill(data, name string, r Retention, apply bool, report *PruneReport)
 			report.Skipped++
 			continue
 		}
-		// 只删除可校验的快照；旧版 ID 由 Verify 走兼容校验，
+		// 只删除可校验的快照；旧版 ID 走兼容校验，
 		// 被篡改或无法读取的快照保留（无法确认内容就不能删）。
-		if err := Verify(path, v.ID); err != nil {
+		// 校验与字节统计在同一次遍历里完成，避免再走一遍目录树。
+		size, err := verifyAndSize(path, v.ID)
+		if err != nil {
 			report.Skipped++
 			continue
 		}
-		size := dirSize(path)
 		reason := ""
 		if !v.Saved.Equal(latestSaved) { // 最新（含并列最新）是最近可回滚点，永远保留。
 			switch {
@@ -266,29 +266,6 @@ func listSkills(data string) ([]string, error) {
 	}
 	sort.Strings(names)
 	return names, nil
-}
-
-// dirSize 统计快照占用字节；符号链接按条目本身计，不跟随目标。
-func dirSize(dir string) int64 {
-	var total int64
-	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return nil
-		}
-		info, err := d.Info()
-		if err != nil {
-			return nil
-		}
-		if d.Type()&fs.ModeSymlink != 0 {
-			total += info.Size()
-			return nil
-		}
-		if info.Mode().IsRegular() {
-			total += info.Size()
-		}
-		return nil
-	})
-	return total
 }
 
 // removeSnapshot 删除快照目录；拒绝符号链接与越界路径。

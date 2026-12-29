@@ -1,6 +1,8 @@
 package history
 
 import (
+	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -31,5 +33,21 @@ func TestHistoryIntegrity(t *testing.T) {
 	}
 	if _, err = Resolve(dir, "demo", ".."); err == nil {
 		t.Fatal("invalid id")
+	}
+}
+
+func BenchmarkHistorySave(b *testing.B) {
+	data, src := b.TempDir(), b.TempDir()
+	payload := bytes.Repeat([]byte("x"), 4<<10)
+	if err := os.WriteFile(filepath.Join(src, "SKILL.md"), payload, 0600); err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		name := fmt.Sprintf("bench-%d", i)
+		if _, err := Save(data, name, src); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

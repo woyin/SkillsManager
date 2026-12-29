@@ -141,14 +141,23 @@ func (m *Manager) Remove(name string) error {
 	return m.Save(lock)
 }
 
-// RemoveMany 批量移除技能条目。
+// RemoveMany 批量移除技能条目：一次 Load、批量删除，只有确实删除了条目
+// 才写回一次（Marshal + WriteFileAtomic），避免逐条 Remove 造成的 O(S²)
+// 读写放大。条目不存在时不报错；全部不存在时不写文件。
 func (m *Manager) RemoveMany(names []string) error {
 	lock, err := m.Load()
 	if err != nil {
 		return err
 	}
+	changed := false
 	for _, name := range names {
-		delete(lock.Skills, name)
+		if _, ok := lock.Skills[name]; ok {
+			delete(lock.Skills, name)
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
 	}
 	return m.Save(lock)
 }

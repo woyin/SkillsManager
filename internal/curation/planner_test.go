@@ -328,3 +328,27 @@ func TestCheckTrueWhenBaselineSatisfied(t *testing.T) {
 		t.Error("expected CheckOK=true when baseline satisfied")
 	}
 }
+
+// 共享项目技能目录（.agents/skills）的多个工具应只产出一条已装实体，
+// 且共享代理名全部收集在 Agents 中。
+func TestScanProjectInstallsDedupesSharedDir(t *testing.T) {
+	env := newTestEnv(t)
+	env.tools = []tool.Tool{tool.Codex, tool.Gemini}
+	env.mkRegistrySkill("foo")
+	env.symlinkAgentSkill("codex", "foo")
+
+	installed := env.planner().scanProjectInstalls()
+	if len(installed) != 1 {
+		t.Fatalf("shared dir should yield exactly one install, got %+v", installed)
+	}
+	got := installed[0]
+	if got.Agent != "codex" || got.Name != "foo" {
+		t.Errorf("unexpected install identity: %+v", got)
+	}
+	if !got.LinkInstall || got.Kind != "symlink" {
+		t.Errorf("expected symlink LinkInstall, got Kind=%q LinkInstall=%v", got.Kind, got.LinkInstall)
+	}
+	if strings.Join(got.Agents, ",") != "codex,gemini" {
+		t.Errorf("shared agents = %v, want [codex gemini]", got.Agents)
+	}
+}

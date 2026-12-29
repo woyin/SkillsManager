@@ -114,21 +114,50 @@ func DiscoverSkillsWithOptions(dir string, opts DiscoverOptions) ([]DiscoveredSk
 	// seen 用于按技能名去重；由于容器遍历有顺序，先发现者优先。
 	seen := make(map[string]bool)
 
-	discoverInContainers(dir, lockedSkillNames, seen, &skills)
-	discoverFromPluginManifests(dir, lockedSkillNames, seen, &skills)
-	discoverRootSkill(dir, lockedSkillNames, seen, &skills)
-	discoverFullDepthIfNeeded(dir, opts, len(skills) > 0, lockedSkillNames, seen, &skills)
+	// visitedDirs 记录已检查过的技能目录（filepath.Clean 后的路径）。
+	// 容器列表存在重叠（例如 "." 已扫描 skills/<name>，随后 "skills"
+	// 容器会再次命中同一目录），在解析 frontmatter 之前直接跳过。
+	visitedDirs := make(map[string]bool)
+
+	discoverInContainers(dir, lockedSkillNames, seen, visitedDirs, &skills)
+	discoverFromPluginManifests(dir, lockedSkillNames, seen, visitedDirs, &skills)
+	discoverRootSkill(dir, lockedSkillNames, seen, visitedDirs, &skills)
+	discoverFullDepthIfNeeded(dir, opts, len(skills) > 0, lockedSkillNames, seen, visitedDirs, &skills)
 	return filterInternal(skills, opts.IncludeInternal), nil
+}
+
+// dirEntriesResult 缓存一次 os.ReadDir 的结果（含失败），使重叠容器
+// 复用同一目录项列表而不重复触发系统调用。
+type dirEntriesResult struct {
+	entries []os.DirEntry
+	ok      bool
 }
 
 // discoverInContainers 按标准容器布局扫描：扁平布局 container/<name>/SKILL.md
 // 与目录布局 container/<category>/<name>/SKILL.md。
-func discoverInContainers(dir string, lockedSkillNames []string, seen map[string]bool, skills *[]DiscoveredSkill) {
+func discoverInContainers(dir string, lockedSkillNames []string, seen map[string]bool, visitedDirs map[string]bool, skills *[]DiscoveredSkill) {
+	// dirEntriesCache 按 Clean 后的路径缓存目录项，避免 "." 与 "skills"、
+	// "skills" 与 "skills/.curated" 等容器重叠时对同一目录重复 os.ReadDir。
+	dirEntriesCache := make(map[string]dirEntriesResult)
+	readDir := func(path string) ([]os.DirEntry, bool) {
+		key := filepath.Clean(path)
+		if cached, found := dirEntriesCache[key]; found {
+			return cached.entries, cached.ok
+		}
+		// os.ReadDir 对不存在的目录直接返回 ENOENT，省去一次额外的 Stat。
+		entries, err := os.ReadDir(path)
+		result := dirEntriesResult{entries: entries, ok: err == nil}
+		if err != nil {
+			result.entries = nil
+		}
+		dirEntriesCache[key] = result
+		return result.entries, result.ok
+	}
+
 	for _, container := range skillContainerDirs {
 		containerPath := filepath.Join(dir, container)
-		// os.ReadDir 对不存在的目录直接返回 ENOENT，省去一次额外的 Stat。
-		entries, err := os.ReadDir(containerPath)
-		if err != nil {
+		entries, ok := readDir(containerPath)
+		if !ok {
 			continue
 		}
 
@@ -141,11 +170,11 @@ func discoverInContainers(dir string, lockedSkillNames []string, seen map[string
 			skillDir := filepath.Join(containerPath, entry.Name())
 
 			// 扁平布局：container/<name>/SKILL.md
-			tryAddSkill(dir, skillDir, entry.Name(), "", lockedSkillNames, seen, skills)
+			tryAddSkill(dir, skillDir, entry.Name(), "", lockedSkillNames, seen, visitedDirs, skills)
 
 			// 目录布局：container/<category>/<name>/SKILL.md
-			subEntries, err := os.ReadDir(skillDir)
-			if err != nil {
+			subEntries, ok := readDir(skillDir)
+			if !ok {
 				continue
 			}
 			for _, subEntry := range subEntries {
@@ -153,7 +182,7 @@ func discoverInContainers(dir string, lockedSkillNames []string, seen map[string
 					continue
 				}
 				subSkillDir := filepath.Join(skillDir, subEntry.Name())
-				tryAddSkill(dir, subSkillDir, subEntry.Name(), "", lockedSkillNames, seen, skills)
+				tryAddSkill(dir, subSkillDir, subEntry.Name(), "", lockedSkillNames, seen, visitedDirs, skills)
 			}
 		}
 	}
@@ -162,16 +191,16 @@ func discoverInContainers(dir string, lockedSkillNames []string, seen map[string
 // discoverFromPluginManifests 检查 .claude-plugin / .codex-plugin /
 // .agents-plugin / .gemini-plugin 目录下的 marketplace.json（多插件）
 // 与 plugin.json（单插件）。
-func discoverFromPluginManifests(dir string, lockedSkillNames []string, seen map[string]bool, skills *[]DiscoveredSkill) {
+func discoverFromPluginManifests(dir string, lockedSkillNames []string, seen map[string]bool, visitedDirs map[string]bool, skills *[]DiscoveredSkill) {
 	for _, pluginDirName := range pluginManifestDirs {
 		pluginDir := filepath.Join(dir, pluginDirName)
-		discoverMarketplaceManifest(dir, pluginDir, lockedSkillNames, seen, skills)
-		discoverSinglePluginManifest(dir, pluginDir, lockedSkillNames, seen, skills)
+		discoverMarketplaceManifest(dir, pluginDir, lockedSkillNames, seen, visitedDirs, skills)
+		discoverSinglePluginManifest(dir, pluginDir, lockedSkillNames, seen, visitedDirs, skills)
 	}
 }
 
 // discoverMarketplaceManifest 解析 marketplace.json（一个清单可声明多个插件）。
-func discoverMarketplaceManifest(dir, pluginDir string, lockedSkillNames []string, seen map[string]bool, skills *[]DiscoveredSkill) {
+func discoverMarketplaceManifest(dir, pluginDir string, lockedSkillNames []string, seen map[string]bool, visitedDirs map[string]bool, skills *[]DiscoveredSkill) {
 	data, err := os.ReadFile(filepath.Join(pluginDir, "marketplace.json"))
 	if err != nil {
 		return
@@ -181,11 +210,11 @@ func discoverMarketplaceManifest(dir, pluginDir string, lockedSkillNames []strin
 		return
 	}
 	pluginRoot := resolvePluginRoot(dir, marketplace.Metadata.PluginRoot)
-	addPluginSkills(dir, marketplace.Plugins, pluginRoot, lockedSkillNames, seen, skills)
+	addPluginSkills(dir, marketplace.Plugins, pluginRoot, lockedSkillNames, seen, visitedDirs, skills)
 }
 
 // discoverSinglePluginManifest 解析 plugin.json（单个插件定义）。
-func discoverSinglePluginManifest(dir, pluginDir string, lockedSkillNames []string, seen map[string]bool, skills *[]DiscoveredSkill) {
+func discoverSinglePluginManifest(dir, pluginDir string, lockedSkillNames []string, seen map[string]bool, visitedDirs map[string]bool, skills *[]DiscoveredSkill) {
 	data, err := os.ReadFile(filepath.Join(pluginDir, "plugin.json"))
 	if err != nil {
 		return
@@ -195,16 +224,21 @@ func discoverSinglePluginManifest(dir, pluginDir string, lockedSkillNames []stri
 		return
 	}
 	pluginRoot := resolvePluginRoot(dir, plugin.PluginRoot)
-	addPluginSkills(dir, []pluginManifest{plugin}, pluginRoot, lockedSkillNames, seen, skills)
+	addPluginSkills(dir, []pluginManifest{plugin}, pluginRoot, lockedSkillNames, seen, visitedDirs, skills)
 }
 
 // discoverRootSkill 若以上标准位置都未发现技能，则把仓库根目录下的
 // SKILL.md 视为整个仓库即一个技能。
-func discoverRootSkill(dir string, lockedSkillNames []string, seen map[string]bool, skills *[]DiscoveredSkill) {
+func discoverRootSkill(dir string, lockedSkillNames []string, seen map[string]bool, visitedDirs map[string]bool, skills *[]DiscoveredSkill) {
 	rootMD := filepath.Join(dir, "SKILL.md")
 	if seen["."] {
 		return
 	}
+	cleanDir := filepath.Clean(dir)
+	if visitedDirs[cleanDir] {
+		return
+	}
+	visitedDirs[cleanDir] = true
 	fm, ok := parseSkillFrontmatterIfExists(rootMD)
 	if !ok {
 		return
@@ -229,13 +263,13 @@ func discoverRootSkill(dir string, lockedSkillNames []string, seen map[string]bo
 //     （--full-depth；已发现的同名技能优先，shallower shadows deeper）；
 //   - AutoFullDepth：标准位置一无所获时回退递归，避免漏掉完全放在
 //     非标准布局（如 examples/<x>/<y>/SKILL.md）里的技能。
-func discoverFullDepthIfNeeded(dir string, opts DiscoverOptions, foundAny bool, lockedSkillNames []string, seen map[string]bool, skills *[]DiscoveredSkill) {
+func discoverFullDepthIfNeeded(dir string, opts DiscoverOptions, foundAny bool, lockedSkillNames []string, seen map[string]bool, visitedDirs map[string]bool, skills *[]DiscoveredSkill) {
 	if opts.FullDepth {
-		discoverFullDepth(dir, lockedSkillNames, seen, skills)
+		discoverFullDepth(dir, lockedSkillNames, seen, visitedDirs, skills)
 		return
 	}
 	if opts.AutoFullDepth && !foundAny {
-		discoverFullDepth(dir, lockedSkillNames, seen, skills)
+		discoverFullDepth(dir, lockedSkillNames, seen, visitedDirs, skills)
 	}
 }
 
@@ -257,7 +291,7 @@ func filterInternal(skills []DiscoveredSkill, include bool) []DiscoveredSkill {
 // discoverFullDepth 从 root 递归遍历整个目录树，把每个含 SKILL.md 的目录
 // 经 tryAddSkill 尝试收录。跳过 .git / node_modules 这类噪音目录。
 // 不重复收录标准容器已发现的同名技能（tryAddSkill 内部按 seen 去重）。
-func discoverFullDepth(root string, lockedSkillNames []string, seen map[string]bool, skills *[]DiscoveredSkill) {
+func discoverFullDepth(root string, lockedSkillNames []string, seen map[string]bool, visitedDirs map[string]bool, skills *[]DiscoveredSkill) {
 	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			return nil // 某个子树不可读就跳过，继续遍历其它
@@ -272,7 +306,7 @@ func discoverFullDepth(root string, lockedSkillNames []string, seen map[string]b
 		// 命中 SKILL.md：以其父目录作为技能目录尝试收录。
 		if d.Name() == "SKILL.md" {
 			skillDir := filepath.Dir(path)
-			tryAddSkill(root, skillDir, filepath.Base(skillDir), "", lockedSkillNames, seen, skills)
+			tryAddSkill(root, skillDir, filepath.Base(skillDir), "", lockedSkillNames, seen, visitedDirs, skills)
 		}
 		return nil
 	})
@@ -283,7 +317,15 @@ func discoverFullDepth(root string, lockedSkillNames []string, seen map[string]b
 //
 // 采用 os.Stat 做存在性预检，绝大多数候选目录没有 SKILL.md，
 // 廉价的 Stat 让我们避免昂贵的 ReadFile 打开/关闭开销。
-func tryAddSkill(sourceRoot, skillDir, name, pluginName string, lockedSkillNames []string, seen map[string]bool, skills *[]DiscoveredSkill) {
+func tryAddSkill(sourceRoot, skillDir, name, pluginName string, lockedSkillNames []string, seen map[string]bool, visitedDirs map[string]bool, skills *[]DiscoveredSkill) {
+	// 在读取/解析 SKILL.md 之前按 Clean 路径去重，重叠容器命中同一
+	// 技能目录时不再重复 open + frontmatter 解析。
+	cleanSkillDir := filepath.Clean(skillDir)
+	if visitedDirs[cleanSkillDir] {
+		return
+	}
+	visitedDirs[cleanSkillDir] = true
+
 	skillMD := filepath.Join(skillDir, "SKILL.md")
 	fm, ok := parseSkillFrontmatterIfExists(skillMD)
 	if !ok {
@@ -411,14 +453,14 @@ func resolvePluginRoot(dir, pluginRoot string) string {
 
 // addPluginSkills 遍历清单声明的若干插件，把其中每个技能相对路径解析为
 // 绝对路径，存在 SKILL.md 即收录。
-func addPluginSkills(sourceRoot string, plugins []pluginManifest, pluginRoot string, lockedSkillNames []string, seen map[string]bool, skills *[]DiscoveredSkill) {
+func addPluginSkills(sourceRoot string, plugins []pluginManifest, pluginRoot string, lockedSkillNames []string, seen map[string]bool, visitedDirs map[string]bool, skills *[]DiscoveredSkill) {
 	for _, plugin := range plugins {
 		for _, relPath := range plugin.Skills {
 			skillPath := relPath
 			if !filepath.IsAbs(skillPath) {
 				skillPath = filepath.Join(pluginRoot, relPath)
 			}
-			tryAddSkill(sourceRoot, skillPath, filepath.Base(skillPath), plugin.Name, lockedSkillNames, seen, skills)
+			tryAddSkill(sourceRoot, skillPath, filepath.Base(skillPath), plugin.Name, lockedSkillNames, seen, visitedDirs, skills)
 			// 标准容器扫描可能已先发现同一技能（pluginName 为空）。
 			// 按解析后的绝对路径回填 pluginName，对齐 npx 的 enhanceSkill 行为。
 			backfillPluginName(skillPath, plugin.Name, *skills)

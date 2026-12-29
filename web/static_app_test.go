@@ -51,6 +51,26 @@ func TestDashboardRendersSortableFilterableHistory(t *testing.T) {
 	}
 }
 
+func TestDashboardUsesHistoryLimitAndFetchCache(t *testing.T) {
+	data, err := staticFiles.ReadFile("static/app.js")
+	if err != nil {
+		t.Fatalf("Read app.js failed: %v", err)
+	}
+	app := string(data)
+
+	for _, expected := range []string{
+		"fetchJSON('/api/history?limit=10')",
+		"fetchInFlight",
+		"FETCH_CACHE_TTL_MS",
+		"setTimeout(render, 100)",
+		"Date.parse(item.installed_at)",
+	} {
+		if !strings.Contains(app, expected) {
+			t.Fatalf("app.js missing expected perf integration %q", expected)
+		}
+	}
+}
+
 func TestDashboardSupportsProfilesSkillDetailAndPlanPreview(t *testing.T) {
 	indexData, err := staticFiles.ReadFile("static/index.html")
 	if err != nil {

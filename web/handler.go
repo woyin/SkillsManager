@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"path/filepath"
+	"strconv"
 	"sync"
 
 	"github.com/woyin/skills-manager/internal/concurrency"
@@ -242,7 +243,9 @@ func (h *Handler) handleProjects(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, projects)
 }
 
-// handleHistory 返回全部安装历史记录；无数据库时返回空数组。
+// handleHistory 返回安装历史记录；无数据库时返回空数组。
+// 可选查询参数 ?limit=N（正整数）只返回最近 N 条；缺省、非数字或非正数时
+// 保持旧契约，返回全部记录。
 func (h *Handler) handleHistory(w http.ResponseWriter, r *http.Request) {
 	if !requireGET(w, r) {
 		return
@@ -251,7 +254,21 @@ func (h *Handler) handleHistory(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, []any{})
 		return
 	}
-	installs, err := h.database.GetAllInstallations()
+	limit := 0
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			limit = n
+		}
+	}
+	var (
+		installs []db.Installation
+		err      error
+	)
+	if limit > 0 {
+		installs, err = h.database.GetRecentInstallations(limit)
+	} else {
+		installs, err = h.database.GetAllInstallations()
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "listing installations: "+err.Error())
 		return

@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -330,5 +331,170 @@ func TestRemoveSkillLegacyRemovesInstallsAndRegistryOriginal(t *testing.T) {
 	}
 	if _, err := os.Stat(source); !os.IsNotExist(err) {
 		t.Fatalf("registry original should be removed: %v", err)
+	}
+}
+
+// seedRmRegistrySkill 在 registryDir/skills/global/name 下创建一个最小技能。
+func seedRmRegistrySkill(t *testing.T, registryDir, name string) string {
+	t.Helper()
+	dir := filepath.Join(registryDir, "skills", "global", name)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("# "+name), 0644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// TestRemoveAllBatchesLockfileAndIndex 验证 sm rm --all 批量清理：
+// 一次性删除所有链接与同名安装，并在循环外一次写回 skills-lock.json。
+func TestRemoveAllBatchesLockfileAndIndex(t *testing.T) {
+	setupRmGlobals(t)
+	tmpHome := t.TempDir()
+	setTestHome(t, tmpHome)
+	registryDir := t.TempDir()
+	oldRegistry, oldYes := RegistryDir, rmYes
+	RegistryDir, rmYes = registryDir, true
+	t.Cleanup(func() { RegistryDir, rmYes = oldRegistry, oldYes })
+
+	projectDir := t.TempDir()
+	rmProject, rmDir = false, projectDir
+
+	names := []string{"alpha", "beta", "gamma"}
+	seed := map[string]*lockfile.SkillEntry{
+		"keep": {Source: "o/r", SourceType: "github", ComputedHash: "h"},
+	}
+	for _, name := range names {
+		original := seedRmRegistrySkill(t, registryDir, name)
+		seed[name] = &lockfile.SkillEntry{Source: "o/r", SourceType: "github", ComputedHash: "h"}
+		for _, link := range []string{
+			filepath.Join(projectDir, tool.Claude.ProjectSkillDir, name),
+			filepath.Join(tmpHome, tool.Codex.SkillDir, name),
+		} {
+			if err := os.MkdirAll(filepath.Dir(link), 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(original, link); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	lm := lockfile.NewManager(projectDir)
+	if err := lm.Save(&lockfile.LocalLock{Version: 1, Skills: seed}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := removeAll(); err != nil {
+		t.Fatalf("removeAll: %v", err)
+	}
+	for _, name := range names {
+		if _, err := os.Stat(filepath.Join(registryDir, "skills", "global", name)); !os.IsNotExist(err) {
+			t.Errorf("registry skill %s should be removed: %v", name, err)
+		}
+		for _, link := range []string{
+			filepath.Join(projectDir, tool.Claude.ProjectSkillDir, name),
+			filepath.Join(tmpHome, tool.Codex.SkillDir, name),
+		} {
+			if _, err := os.Lstat(link); !os.IsNotExist(err) {
+				t.Errorf("install link %s should be removed: %v", link, err)
+			}
+		}
+	}
+	got, err := lm.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := got.Skills["keep"]; !ok {
+		t.Error("unrelated lock entry keep should remain")
+	}
+	for _, name := range names {
+		if _, ok := got.Skills[name]; ok {
+			t.Errorf("lock entry %s should be removed", name)
+		}
+	}
+}
+
+// TestRemoveAllWarnsOnceOnCorruptLockfile 验证批量写回只尝试一次：锁文件损坏时
+// 整个 --all 只产生一条告警，而不是每个技能各一条（旧 O(S²) 行为）。
+func TestRemoveAllWarnsOnceOnCorruptLockfile(t *testing.T) {
+	setupRmGlobals(t)
+	setTestHome(t, t.TempDir())
+	registryDir := t.TempDir()
+	oldRegistry, oldYes := RegistryDir, rmYes
+	RegistryDir, rmYes = registryDir, true
+	t.Cleanup(func() { RegistryDir, rmYes = oldRegistry, oldYes })
+
+	projectDir := t.TempDir()
+	rmProject, rmDir = false, projectDir
+	for _, name := range []string{"one", "two", "three"} {
+		seedRmRegistrySkill(t, registryDir, name)
+	}
+	if err := os.WriteFile(filepath.Join(projectDir, "skills-lock.json"), []byte("not json"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	var rmErr error
+	out := captureRmStderr(t, func() { rmErr = removeAll() })
+	if rmErr != nil {
+		t.Fatalf("removeAll: %v", rmErr)
+	}
+	if got := strings.Count(out, "warning: removing"); got != 1 {
+		t.Fatalf("lockfile warnings = %d, want 1; stderr=%q", got, out)
+	}
+}
+
+// BenchmarkRemoveAll measures sm rm --all over 50 skills × 4 install links.
+func BenchmarkRemoveAll(b *testing.B) {
+	oldRegistry, oldYes := RegistryDir, rmYes
+	oldProject, oldDir := rmProject, rmDir
+	b.Cleanup(func() {
+		RegistryDir, rmYes = oldRegistry, oldYes
+		rmProject, rmDir = oldProject, oldDir
+	})
+	rmYes, rmProject = true, false
+
+	const skillCount = 50
+	for i := 0; i < b.N; i++ {
+		b.StopTimer()
+		home := b.TempDir()
+		projectDir := b.TempDir()
+		registryDir := b.TempDir()
+		b.Setenv("HOME", home)
+		RegistryDir, rmDir = registryDir, projectDir
+
+		entries := make(map[string]*lockfile.SkillEntry, skillCount)
+		for s := 0; s < skillCount; s++ {
+			name := fmt.Sprintf("skill-%02d", s)
+			original := filepath.Join(registryDir, "skills", "global", name)
+			if err := os.MkdirAll(original, 0755); err != nil {
+				b.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(original, "SKILL.md"), []byte("# "+name), 0644); err != nil {
+				b.Fatal(err)
+			}
+			entries[name] = &lockfile.SkillEntry{Source: "o/r", SourceType: "github", ComputedHash: "h"}
+			for _, link := range []string{
+				filepath.Join(projectDir, tool.Claude.ProjectSkillDir, name),
+				filepath.Join(projectDir, tool.Codex.ProjectSkillDir, name),
+				filepath.Join(home, tool.Claude.SkillDir, name),
+				filepath.Join(home, tool.Codex.SkillDir, name),
+			} {
+				if err := os.MkdirAll(filepath.Dir(link), 0755); err != nil {
+					b.Fatal(err)
+				}
+				if err := os.Symlink(original, link); err != nil {
+					b.Fatal(err)
+				}
+			}
+		}
+		lm := lockfile.NewManager(projectDir)
+		if err := lm.Save(&lockfile.LocalLock{Version: 1, Skills: entries}); err != nil {
+			b.Fatal(err)
+		}
+		b.StartTimer()
+		if err := removeAll(); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

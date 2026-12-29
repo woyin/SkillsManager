@@ -299,26 +299,55 @@ func rewriteOriginTargets(cacheDir string, targets []OriginTarget, opts Options,
 
 // dirContentEqual 报告 src 与 dst 目录内容是否一致，忽略 Registry 的
 // origin 元数据文件与 .git 目录（cache 子路径不含这些）。
+// 先比较相对路径集合与条目元数据（类型、大小、可执行位、符号链接目标），
+// 任何差异立即返回 false；仅当元数据全部匹配时才读取文件内容比对 SHA-256，
+// 避免“明显不同”的目录仍全量读文件做哈希。
 func dirContentEqual(src, dst string) bool {
-	srcSigs, err := dirSignature(src)
+	srcEntries, err := dirEntries(src)
 	if err != nil {
 		return false
 	}
-	dstSigs, err := dirSignature(dst)
-	if err != nil || len(srcSigs) != len(dstSigs) {
+	dstEntries, err := dirEntries(dst)
+	if err != nil || len(srcEntries) != len(dstEntries) {
 		return false
 	}
-	for rel, sig := range srcSigs {
-		if dstSigs[rel] != sig {
+	for rel, se := range srcEntries {
+		de, ok := dstEntries[rel]
+		if !ok || se != de {
+			return false
+		}
+	}
+	// 路径与大小/类型全部匹配：逐文件比对内容哈希。
+	for rel, se := range srcEntries {
+		if se.kind != entryKindFile {
+			continue
+		}
+		if !fileHashEqual(filepath.Join(src, filepath.FromSlash(rel)), filepath.Join(dst, filepath.FromSlash(rel))) {
 			return false
 		}
 	}
 	return true
 }
 
-// dirSignature 生成目录内条目的相对路径 → 内容签名。
-func dirSignature(dir string) (map[string]string, error) {
-	sigs := make(map[string]string)
+const (
+	entryKindFile uint8 = 'f'
+	entryKindDir  uint8 = 'd'
+	entryKindLink uint8 = 'l'
+)
+
+// dirEntryMeta 是无内容读取的条目元数据；可比较（==）。
+// hash 仅对文件在第二阶段的 fileHash 中填充，不参与元数据比较。
+type dirEntryMeta struct {
+	kind uint8
+	mode os.FileMode // 文件可执行位；符号链接为 0；目录为 0
+	size int64
+	link string // 符号链接目标
+}
+
+// dirEntries 遍历目录，返回相对路径 → 元数据（不读文件内容）。
+// 与旧实现一致：跳过 .git 子树与顶层 .sm-origin.json。
+func dirEntries(dir string) (map[string]dirEntryMeta, error) {
+	entries := make(map[string]dirEntryMeta)
 	err := filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -335,7 +364,7 @@ func dirSignature(dir string) (map[string]string, error) {
 			if d.Name() == ".git" {
 				return filepath.SkipDir
 			}
-			sigs[rel] = "dir"
+			entries[rel] = dirEntryMeta{kind: entryKindDir}
 			return nil
 		}
 		if rel == registry.OriginFile {
@@ -350,25 +379,49 @@ func dirSignature(dir string) (map[string]string, error) {
 			if err != nil {
 				return err
 			}
-			sigs[rel] = "link:" + target
+			entries[rel] = dirEntryMeta{kind: entryKindLink, link: target}
 			return nil
 		}
-		f, err := os.Open(p)
-		if err != nil {
-			return err
+		entries[rel] = dirEntryMeta{
+			kind: entryKindFile,
+			mode: info.Mode().Perm() & 0111,
+			size: info.Size(),
 		}
-		defer f.Close()
-		h := sha256.New()
-		if _, err := io.Copy(h, f); err != nil {
-			return err
-		}
-		sigs[rel] = fmt.Sprintf("file:%o:%d:%x", info.Mode().Perm()&0111, info.Size(), h.Sum(nil))
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	return sigs, nil
+	return entries, nil
+}
+
+// fileHashEqual 流式计算两个文件内容的 SHA-256 并比较。
+func fileHashEqual(a, b string) bool {
+	ha, err := hashFile(a)
+	if err != nil {
+		return false
+	}
+	hb, err := hashFile(b)
+	if err != nil {
+		return false
+	}
+	return ha == hb
+}
+
+// hashFile 返回文件内容的 SHA-256 摘要。
+func hashFile(path string) ([sha256.Size]byte, error) {
+	var sum [sha256.Size]byte
+	f, err := os.Open(path)
+	if err != nil {
+		return sum, err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return sum, err
+	}
+	copy(sum[:], h.Sum(nil))
+	return sum, nil
 }
 
 // originSubPath 返回技能在 source cache 中的相对路径。

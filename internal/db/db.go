@@ -189,6 +189,21 @@ func (d *DB) GetAllInstallations() ([]Installation, error) {
 	return scanInstallations(rows)
 }
 
+// GetRecentInstallations 返回最近 limit 条安装历史，按时间倒序。
+// limit 仅由调用方传入正整数；LIMIT 由 idx_installations_time 索引直接截断，
+// 避免全表扫描 + 反序列化所有历史记录。
+func (d *DB) GetRecentInstallations(limit int) ([]Installation, error) {
+	rows, err := d.db.Query(
+		"SELECT id, project_path, profile, skills, mcp, installed_at FROM installations ORDER BY installed_at DESC LIMIT ?",
+		limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanInstallations(rows)
+}
+
 // scanInstallations 从 rows 中扫描安装记录，消除 GetInstallations 与
 // GetAllInstallations 的行扫描重复。反序列化失败时仅告警，不阻断 ——
 // 单条坏数据不应让整个查询失败。
